@@ -115,6 +115,10 @@ pr_state() { gh pr view "$pr" -R "$REPO_SLUG" --json state -q .state 2>/dev/null
 auto_merge() {
   local head bad
   head="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" || return 1
+  # A PR can add or edit a workflow that reports a check with a required name. Such PRs are merged by a person.
+  if gh pr view "$pr" -R "$REPO_SLUG" --json files -q '.files[].path' 2>/dev/null | grep -q '^\.github/workflows/'; then
+    why="PR changes .github/workflows (auto merge refused; merge it yourself)"; return 1
+  fi
   gh pr checks "$pr" -R "$REPO_SLUG" --watch --interval 30 >/dev/null 2>&1 || true
   # gh --jq has no --argjson, so pipe the JSON to jq.
   bad="$(gh pr view "$pr" -R "$REPO_SLUG" --json statusCheckRollup,headRefOid 2>/dev/null | jq -r --argjson req "$REQUIRED_CHECKS" --arg head "$head" '
@@ -122,13 +126,27 @@ auto_merge() {
     else [.statusCheckRollup[] | {n: (.name // .context), c: (.conclusion // .state)}] as $all
       | if ($all | length) == 0 then "no-checks"
         elif ($req | length) > 0 then
-          ([$req[] | . as $r | select(([$all[] | select(.n == $r and .c == "SUCCESS")] | length) == 0)] | if length > 0 then "required-not-green:" + join(",") else "ok" end)
+          # Every check carrying a required name must be SUCCESS (a second, failing check with the same name blocks), and at least one must exist.
+          ([$req[] | . as $r | [$all[] | select(.n == $r)] as $same
+            | select(($same | length) == 0 or ([$same[] | select(.c != "SUCCESS")] | length) > 0)] | if length > 0 then "required-not-green:" + join(",") else "ok" end)
         else ([$all[] | select(.c != "SUCCESS" and .c != "NEUTRAL" and .c != "SKIPPED")] | if length > 0 then "not-green:" + ([.[].n] | join(",")) else "ok" end)
         end
     end' 2>/dev/null || echo read-failed)"
   [ "$bad" = ok ] || { why="$bad"; return 1; }
   gh pr merge "$pr" -R "$REPO_SLUG" "--$MERGE_METHOD" --match-head-commit "$head" >/dev/null 2>&1 || [ "$(pr_state)" = MERGED ] || { why="gh pr merge failed"; return 1; }
   say "task-$n PR #$pr checks green on ${head:0:7}, merged (pinned to that commit)"
+}
+# The PR number comes from model output, so check it is this run's PR before waiting on or merging it:
+# head branch = the branch in this run's PR draft, base = default branch, author = the gh login running the queue, state OPEN.
+pr_is_ours() {
+  local d draft expected info
+  for d in "$rundir" "$rundir-"; do [ -d "$d/prs" ] && draft="$(ls "$d"/prs/*-pr.md 2>/dev/null | head -1)" && [ -n "$draft" ] && break; done
+  [ -n "${draft:-}" ] || { why="no PR draft in run folder $rundir"; return 1; }
+  expected="$(sed -n 's/^branch: *//p' "$draft" | head -1 | tr -d '[:space:]')"
+  [ -n "$expected" ] || { why="PR draft has no branch line: $draft"; return 1; }
+  info="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefName,baseRefName,author,state -q '"\(.headRefName) \(.baseRefName) \(.author.login) \(.state)"' 2>/dev/null)" || { why="cannot read PR #$pr"; return 1; }
+  [ "$info" = "$expected $DEFAULT_BRANCH $ME OPEN" ] || [ "$info" = "$expected $DEFAULT_BRANCH $ME MERGED" ] \
+    || { why="PR #$pr is not this run's PR (got: $info; expected: $expected $DEFAULT_BRANCH $ME OPEN)"; return 1; }
 }
 # manual: poll until a person merges or closes the PR.
 manual_wait() {
@@ -146,6 +164,7 @@ argval() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p" | head -1; }
 
 p="$(cd "$ROOT" && claude -p "reply with OK" --output-format json 2>/dev/null | jq -r 'if .is_error then .result else "ok" end' 2>/dev/null || true)"
 [ "$p" = ok ] || { echo "claude -p is not usable: ${p:-no answer} (log in with claude /login, or wait for the usage limit)" >&2; exit 1; }
+ME="$(gh api user -q .login 2>/dev/null)" || { echo "gh is not logged in (gh auth login)" >&2; exit 1; }
 if [ "$(cfg .queue.require_docker)" = true ]; then docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }; fi
 say "start: $* (repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
 
@@ -191,9 +210,8 @@ for t in "$@"; do
     [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
     pr="${r#AUTO_RESULT: ok pr=}"; pr="${pr//[^0-9]/}"
     [[ "$r" == "AUTO_RESULT: ok pr="* && -n "$pr" ]] || stop "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"
-    gh pr view "$pr" -R "$REPO_SLUG" >/dev/null || stop "$n" "PR #$pr not found"
-
     why=""
+    pr_is_ours || stop "$n" "$why"
     if [ "$MERGE_MODE" = auto ]; then auto_merge || stop "$n" "PR #$pr not merged: $why"
     else manual_wait || stop "$n" "PR #$pr: $why"; fi
     [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$MERGE_MODE" >>"$METRICS" || true
