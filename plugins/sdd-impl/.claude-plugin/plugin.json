@@ -1,7 +1,7 @@
 {
   "name": "sdd-impl",
   "displayName": "SDD Impl",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Spec-driven implementation pipeline. /sdd-impl:spec writes task/prompt specs, /sdd-impl:impl plans and slices work into reviewable PRs and implements one slice in a worktree, /sdd-impl:validate re-checks it in a fresh session and submits, and sdd-impl-queue runs tasks back to back unattended. Thin by design: the Claude Code main loop does the reading, design, and coding.",
   "author": {
     "name": "thswlsqls",

@@ -43,7 +43,8 @@ Arguments: $ARGUMENTS
 4. **Submission format**: issue and PR titles follow `conventions.commit_title` and equal the commit title. The PR body has a `Closes #` placeholder.
    Remove local absolute paths, `.sdd-impl/` paths, and pipeline jargon (AC, plan, slice) from the bodies (outside the helper comment). Over `doc_limits` → remove duplicates first; if only facts remain, keep them and report word counts before/after.
    Fill every `{...}` placeholder except `Closes` with real values (unfillable → INVALID).
-5. **Code review and secrets**: if `review.code_review`, run the built-in `/code-review` once on `origin/<default_branch>...HEAD` in the worktree (report only, no `--fix` or `--comment`).
+5. **Code review and secrets**: if `review.code_review`, run the built-in `/code-review` once with the slice branch as its target: `/code-review <level> <branch>` (report only, no `--fix` or `--comment`).
+   Pass the branch explicitly: this session runs in the main checkout, so a bare `/code-review` compares the default branch with itself and sees an empty diff. If the review reports an empty diff anyway, it reviewed the wrong target — run it again before trusting "no findings".
    Level: all changed paths match `review.level_low_paths` → low; any matches `review.level_high_paths` → high; else `review.level_default`.
    Confirm each finding in code yourself. A confirmed behavior bug → INVALID (with file:line). Style or cleanup suggestions → report only.
    If `review.secrets_scan` is non-empty, run it with `{base}` = `origin/<default_branch>`. Any finding → uncertain (unattended runs stop; a person decides).
