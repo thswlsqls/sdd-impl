@@ -125,6 +125,10 @@ auto_merge() {
   if grep -q '^\.github/' <<<"$files"; then
     why="PR changes .github/ (auto merge refused; merge it yourself)"; return 1
   fi
+  # Tie the file list to the pinned commit: if the head moved while it was read, the list may describe another commit.
+  # After this, the check verdict re-reads the head and the merge is pinned with --match-head-commit.
+  [ "$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" = "$head" ] \
+    || { why="PR #$pr head moved while its file list was read; auto merge refused"; return 1; }
   gh pr checks "$pr" -R "$REPO_SLUG" --watch --interval 30 >/dev/null 2>&1 || true
   # gh --jq has no --argjson, so pipe the JSON to jq.
   bad="$(gh pr view "$pr" -R "$REPO_SLUG" --json statusCheckRollup,headRefOid 2>/dev/null | jq -r --argjson req "$REQUIRED_CHECKS" --arg head "$head" '
