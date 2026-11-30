@@ -1,0 +1,33 @@
+{
+  "name": "sdd-impl",
+  "displayName": "SDD Impl",
+  "version": "0.1.0",
+  "description": "Spec-driven implementation pipeline. /sdd-impl:spec writes task/prompt specs, /sdd-impl:impl plans and slices work into reviewable PRs and implements one slice in a worktree, /sdd-impl:validate re-checks it in a fresh session and submits, and sdd-impl-queue runs tasks back to back unattended. Thin by design: the Claude Code main loop does the reading, design, and coding.",
+  "author": {
+    "name": "thswlsqls",
+    "url": "https://github.com/thswlsqls"
+  },
+  "homepage": "https://github.com/thswlsqls/sdd-impl",
+  "repository": "https://github.com/thswlsqls/sdd-impl",
+  "keywords": [
+    "spec-driven-development",
+    "sdd",
+    "pull-request",
+    "worktree",
+    "automation",
+    "queue",
+    "headless"
+  ],
+  "engines": {
+    "claude-code": ">=2.1.332"
+  },
+  "userConfig": {
+    "worktree_root": {
+      "type": "directory",
+      "title": "Worktree root (optional)",
+      "description": "Directory where sdd-impl creates git worktrees on this machine. Leave empty to use paths.worktree_dir from the project's .sdd-impl/config.json.",
+      "required": false
+    }
+  },
+  "license": "MIT"
+}

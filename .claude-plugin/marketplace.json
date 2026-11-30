@@ -1,0 +1,12 @@
+{
+  "name": "sdd-impl",
+  "owner": { "name": "thswlsqls" },
+  "description": "Spec-driven implementation tools for Claude Code.",
+  "plugins": [
+    {
+      "name": "sdd-impl",
+      "source": "./plugins/sdd-impl",
+      "description": "Spec-driven implementation pipeline for Claude Code: write task/prompt specs, plan and slice work into reviewable PRs, implement in a worktree, validate in a fresh session, and queue tasks for unattended runs."
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Slice size: sdd-impl-size <worktree>  ->  prod=<n> test=<n> generated=<n>
+# Counts added+deleted lines in origin/<default_branch>...HEAD under project.code_root,
+# split by review_budget.test_paths and generated_paths from the main checkout's .sdd-impl/config.json.
+set -euo pipefail
+WT="${1:?usage: sdd-impl-size <worktree>}"
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
+# The main checkout holds the config even when .sdd-impl/ is not committed (a worktree from origin would not have it).
+common="$(cd "$WT" && git rev-parse --path-format=absolute --git-common-dir)"
+ROOT="$(dirname "$common")"
+CONFIG="${SDD_IMPL_CONFIG:-$ROOT/.sdd-impl/config.json}"
+[ -f "$CONFIG" ] || { echo "config not found: $CONFIG (run /sdd-impl:init)" >&2; exit 2; }
+T="$(jq -r '.review_budget.test_paths // ""' "$CONFIG")"
+G="$(jq -r '.review_budget.generated_paths // ""' "$CONFIG")"
+BR="$(jq -r '.project.default_branch // "main"' "$CONFIG")"
+CR="$(jq -r '.project.code_root // "."' "$CONFIG")"
+[ -n "$T" ] && [ -n "$G" ] || { echo "config review_budget.test_paths/generated_paths missing" >&2; exit 2; }
+git -C "$WT" diff --numstat "origin/$BR...HEAD" -- "$CR" \
+  | T="$T" G="$G" awk -F'\t' 'BEGIN{T=ENVIRON["T"]; G=ENVIRON["G"]} $1!="-"{n=$1+$2; if($3~G)g+=n; else if($3~T)t+=n; else p+=n} END{printf "prod=%d test=%d generated=%d\n",p,t,g}'

@@ -1,0 +1,139 @@
+{
+  "$schema_note": "sdd-impl project config. Lives at <repo root>/.sdd-impl/config.json and is committed with the repo. Every path is relative to the repo root unless it starts with '/'. Keys starting with '$' are comments.",
+
+  "project": {
+    "repo": "owner/name",
+    "default_branch": "main",
+    "code_root": ".",
+    "$code_root": "Directory that holds the code. Build commands run here; size counting looks only here."
+  },
+
+  "paths": {
+    "inputs_dir": ".sdd-impl/inputs",
+    "output_dir": ".sdd-impl/output",
+    "worktree_dir": "../{repo_name}-worktrees",
+    "$worktree_dir": "Outside the repo so work trees never mix with the main checkout. {repo_name} is the directory name of the repo root. The plugin option worktree_root overrides this per user."
+  },
+
+  "authority": [
+    "CONTRIBUTING.md"
+  ],
+  "$authority": "Docs that define the repo's rules, read in this order. Code, linters, and boundary tests come after them.",
+
+  "inputs": {
+    "tasks_glob": "{inputs_dir}/tasks/task-{NN}-*.md",
+    "prompts_glob": "{inputs_dir}/prompts/prompt-{NN}-*.md",
+    "issue_read_command": "gh issue view {number} -R {repo} --json title,body,labels,comments",
+    "issue_comment_authors": [],
+    "$issue_comment_authors": "Only comments by these logins become requirements. Empty = issue body only, no comments."
+  },
+
+  "build": {
+    "workdir": ".",
+    "unit_test": "npm test",
+    "proof_test": "npm test",
+    "$proof_test": "Used by validate. Must really re-run (disable build caches), so it is evidence and not a cache hit.",
+    "module_build": "",
+    "full_build": "",
+    "full_build_when": "",
+    "dependents_command": "",
+    "$dependents_command": "Optional. Prints modules that depend on {module}. Changed modules + this output = affected modules.",
+    "module_hint": "",
+    "$module_hint": "Optional. One line that tells the session what a {module} id is in this repo (Gradle path, pnpm package, Go package...)."
+  },
+
+  "contract_checklist": [
+    {
+      "id": "example_api_schema",
+      "when": "An HTTP endpoint or DTO changes",
+      "both_sides": "Update the OpenAPI file and the generated client in the same commit",
+      "check": ""
+    }
+  ],
+  "$contract_checklist": "Places where one change must update two sides in the same commit. impl records applies/does not apply per item in the plan and runs `check`; validate looks for a missing other side.",
+
+  "conventions": {
+    "commit_title": "{type}({scope}): {summary}",
+    "commit_rules": "",
+    "types": ["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore"],
+    "scope": "Top-level directory or deploy unit. Leave it out when a change spans several.",
+    "commit_footer": "Co-Authored-By: {current session model} <noreply@anthropic.com>",
+    "language": { "commit": "English", "docs": "English" },
+    "tests_required": "Behavior changes come with tests in the module's existing style. Docs/comments only are exempt.",
+    "static_analysis": "Never turn off or lower linters, type checks, or analyzers to pass. Narrowest suppression with a one-line reason.",
+    "scope_rule": "Only what the spec asks. No abstractions or flexibility the spec did not ask for."
+  },
+
+  "sensitive_areas": [
+    ".github/",
+    ".env",
+    ".env.*",
+    ".claude/",
+    ".sdd-impl/"
+  ],
+  "$sensitive_areas": "Do not change unless the spec explicitly asks. .sdd-impl/ is pipeline state and never goes on a work branch.",
+
+  "review_budget": {
+    "prod_lines": 400,
+    "plan_prod_lines": 320,
+    "cohesion_overflow": 400,
+    "hard_prod_lines": 500,
+    "max_files": 45,
+    "test_lines": 600,
+    "test_paths": "(\\.test\\.|\\.spec\\.|/tests?/|__tests__|/fixtures/)",
+    "generated_paths": "(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|/generated/)",
+    "$budget": "prod_lines is what a reviewer reads at once. plan_prod_lines = prod_lines / 1.25 because measured size usually comes out ~1.25× the estimate. Measured prod over hard_prod_lines stops the session."
+  },
+
+  "doc_limits": {
+    "plan_max_words": 1000,
+    "issue_max_words": 280,
+    "pr_max_words": 450
+  },
+
+  "verify": {
+    "enabled": false,
+    "$enabled": "When true, impl and validate run end-to-end checks for user-visible surfaces with /sdd-impl:verify.",
+    "surfaces": "UI pages and HTTP endpoints",
+    "up": "",
+    "down": "",
+    "$up": "Command that starts an isolated local stack. {stack} expands to a unique name per worktree; use it for e.g. COMPOSE_PROJECT_NAME so the user's own stack is never touched.",
+    "ports": [],
+    "base_url": "http://localhost:3000",
+    "e2e": "",
+    "browser": "any",
+    "$browser": "any = use whatever browser tool the session has (built-in browser, Playwright, a browser skill). none = e2e command only."
+  },
+
+  "review": {
+    "code_review": true,
+    "level_default": "medium",
+    "level_low_paths": [],
+    "level_high_paths": [],
+    "$levels": "Regexes over changed paths. All files match level_low_paths → low; any file matches level_high_paths → high; otherwise level_default.",
+    "secrets_scan": "gitleaks git --log-opts=\"{base}..HEAD\" --no-banner --redact",
+    "$secrets_scan": "Empty string disables. A finding makes validate 'uncertain' (unattended runs stop)."
+  },
+
+  "queue": {
+    "merge": "manual",
+    "$merge": "manual = wait until a person merges the PR, then continue. auto = merge when every required check passes on the pinned head commit.",
+    "merge_method": "merge",
+    "required_checks": [],
+    "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. Empty = every reported check must pass and at least one must exist.",
+    "manual_wait_min": 1440,
+    "permission_mode": "bypassPermissions",
+    "$permission_mode": "Headless sessions cannot answer prompts. bypassPermissions with the queue's deny list is the tested setup; use what your security policy allows.",
+    "model": "",
+    "effort": "",
+    "$model": "Empty = the session uses your normal Claude Code model and effort, so harness and model upgrades apply without config changes. Pin only to compare runs.",
+    "budget_usd": "",
+    "wall_cap_sec": "",
+    "max_slices": 8,
+    "subscription_only": false,
+    "$subscription_only": "true = unset API-key variables before starting so headless runs never bill an API key.",
+    "require_docker": false
+  },
+
+  "metrics_file": ".sdd-impl/output/_metrics.tsv"
+}

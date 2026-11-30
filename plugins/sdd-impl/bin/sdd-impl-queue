@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# sdd-impl-queue — run spec tasks back to back, unattended:
+#   for each task: headless /sdd-impl:impl -> fresh headless /sdd-impl:validate (submits the PR)
+#   -> wait for merge (queue.merge=manual: a person merges; auto: merge on green required checks, pinned to the checked head)
+#   -> next slice of the same task while slices are left -> next task.
+# Anything that does not end in a merge stops the queue. Fix it, then run again from that task number.
+#
+#   sdd-impl-queue 01 02 03        # dependency order, not numeric order
+#   sdd-impl-queue 10+11 12        # '+' bundles tasks into one plan; impl cuts it into PR slices
+#
+# Environment (all optional):
+#   SDD_IMPL_CONFIG=<path>          config file (default <repo root>/.sdd-impl/config.json)
+#   SDD_IMPL_PLUGIN_DIR=<dir>       load the plugin with --plugin-dir (development); default: the installed plugin
+#   SDD_IMPL_IMPL_NOTE="<text>"     passed to the first impl session (e.g. validate's INVALID evidence)
+#   SDD_IMPL_VALIDATE_NOTE="<text>" passed to the first validate session (e.g. a person's call on a scan finding)
+#   SDD_IMPL_RESUME_RUN=<run dir>   skip the first impl and validate that run (after an environment stop)
+#   SDD_IMPL_RESUME_PR=<number>     with RESUME_RUN: skip validate too and wait for that PR
+# Session settings come from the config "queue" block; empty model/effort means your normal Claude Code settings.
+set -euo pipefail
+
+SELF="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
+PLUGIN_ROOT="$(cd "$SELF/.." && pwd)"
+RULES="$PLUGIN_ROOT/config/unattended-rules.md"
+
+[ $# -ge 1 ] || { sed -n 2,19p "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+for c in claude gh jq git; do command -v "$c" >/dev/null || { echo "$c not found" >&2; exit 1; }; done
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "run inside the target git repository" >&2; exit 1; }
+CONFIG="${SDD_IMPL_CONFIG:-$ROOT/.sdd-impl/config.json}"
+[ -f "$CONFIG" ] || { echo "config not found: $CONFIG (run /sdd-impl:init)" >&2; exit 1; }
+cfg() { jq -r "$1 // empty" "$CONFIG"; }
+abs() { case "$1" in /*) echo "$1" ;; *) echo "$ROOT/$1" ;; esac; }
+
+REPO_SLUG="$(cfg .project.repo)"; [ -n "$REPO_SLUG" ] || { echo "config project.repo is empty" >&2; exit 1; }
+OUT="$(abs "$(cfg .paths.output_dir)")"; INPUTS="$(abs "$(cfg .paths.inputs_dir)")"
+PROMPT_GLOB="$(cfg .inputs.prompts_glob)"; PROMPT_GLOB="${PROMPT_GLOB//\{inputs_dir\}/$INPUTS}"
+METRICS="$(cfg .metrics_file)"; [ -z "$METRICS" ] || METRICS="$(abs "$METRICS")"
+MERGE_MODE="$(cfg .queue.merge)"; MERGE_MODE="${MERGE_MODE:-manual}"
+MERGE_METHOD="$(cfg .queue.merge_method)"; MERGE_METHOD="${MERGE_METHOD:-merge}"
+MANUAL_WAIT_MIN="$(cfg .queue.manual_wait_min)"; MANUAL_WAIT_MIN="${MANUAL_WAIT_MIN:-1440}"
+REQUIRED_CHECKS="$(jq -c '.queue.required_checks // []' "$CONFIG")"
+PERM="$(cfg .queue.permission_mode)"; PERM="${PERM:-bypassPermissions}"
+MODEL="$(cfg .queue.model)"; EFFORT="$(cfg .queue.effort)"; BUDGET="$(cfg .queue.budget_usd)"
+WALL_CAP="$(cfg .queue.wall_cap_sec)"; MAX_SLICES="$(cfg .queue.max_slices)"; MAX_SLICES="${MAX_SLICES:-8}"
+case "$MERGE_MODE" in manual|auto) ;; *) echo "queue.merge must be manual or auto" >&2; exit 1 ;; esac
+
+LOG="$OUT/_queue/$(date +%Y%m%d%H%M%S)"; mkdir -p "$LOG"
+echo "log: $LOG"
+say()  { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG/summary.log"; }
+stop() { say "STOP task-$1: $2"; say "log: $LOG"; exit 3; }
+
+# Subscription-only runs: -p uses an API key when one is in the environment, so clear them first.
+if [ "$(cfg .queue.subscription_only)" = true ]; then
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
+fi
+LIMIT_RE="hit your (session|weekly|usage)? ?limit|usage limit reached|Claude usage limit"
+
+CLAUDE=(claude -p --permission-mode "$PERM" --append-system-prompt "$(cat "$RULES")")
+[ -n "${SDD_IMPL_PLUGIN_DIR:-}" ] && CLAUDE+=(--plugin-dir "$SDD_IMPL_PLUGIN_DIR")
+[ -n "$MODEL" ] && CLAUDE+=(--model "$MODEL")
+[ -n "$EFFORT" ] && CLAUDE+=(--effort "$EFFORT")
+[ -n "$BUDGET" ] && CLAUDE+=(--max-budget-usd "$BUDGET")
+# Blocked tools. --disallowedTools takes several values, so run() puts --output-format right after them to end the list.
+# Wakeups and monitors keep a -p session alive after its work is done, so they are blocked too.
+DENY_COMMON=("Bash(gh pr merge *)" "Bash(git push --force *)" "Bash(git push -f *)"
+  "Bash(git -C * push --force *)" "Bash(git -C * push --force)" "Bash(git -C * push -f *)"
+  "ScheduleWakeup" "CronCreate" "Monitor")
+DEFAULT_BRANCH="$(cfg .project.default_branch)"; DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+DENY_COMMON+=("Bash(git push origin $DEFAULT_BRANCH*)" "Bash(git push origin HEAD:$DEFAULT_BRANCH*)"
+  "Bash(git -C * push origin $DEFAULT_BRANCH*)" "Bash(git -C * push origin HEAD:$DEFAULT_BRANCH*)")
+# The implementation session never opens issues/PRs and never stages everything.
+DENY_IMPL=("${DENY_COMMON[@]}" "Bash(gh issue create *)" "Bash(gh pr create *)" "Bash(git -C * add -A*)" "Bash(git -C * add .)")
+
+# run <log> <impl|validate> <prompt>  -> prints the session's last AUTO_RESULT line (or a synthesized one)
+run() {
+  local log="$1" kind="$2" prompt="$3" deny pid t0 capped=0
+  if [ "$kind" = impl ]; then deny=("${DENY_IMPL[@]}"); else deny=("${DENY_COMMON[@]}"); fi
+  t0="$(date +%s)"
+  if [ -n "$WALL_CAP" ]; then
+    # Own process group, so build tools and background shells die with the session.
+    set -m; (cd "$ROOT" && exec "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" & pid=$!; set +m
+    trap 'kill -TERM -- -'"$pid"' 2>/dev/null; exit 130' INT TERM HUP
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ $(( $(date +%s) - t0 )) -ge "$WALL_CAP" ]; then capped=1; kill -TERM -- -"$pid" 2>/dev/null; sleep 10; kill -KILL -- -"$pid" 2>/dev/null; break; fi
+      sleep 5
+    done
+    wait "$pid" 2>/dev/null || true; trap - INT TERM HUP
+  else
+    (cd "$ROOT" && "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" || true
+  fi
+  if jq -e 'type == "object"' "$log.json" >/dev/null 2>&1; then
+    { jq -r '.result // ""' "$log.json"; cat "$log.err"; } >"$log"; session_metric "$log.json" "$kind" "$(( $(date +%s) - t0 ))"
+  else cat "$log.json" "$log.err" >"$log"; fi
+  rm -f "$log.err"
+  if [ "$capped" = 1 ]; then echo "AUTO_RESULT: stop reason=wall clock cap ${WALL_CAP}s"; return; fi
+  if ! grep -q 'AUTO_RESULT: ' "$log" && grep -Eqi "$LIMIT_RE" "$log"; then echo "AUTO_RESULT: limit"; return; fi
+  if ! grep -q 'AUTO_RESULT: ' "$log"; then
+    local sub; sub="$(jq -r '.subtype // ""' "$log.json" 2>/dev/null)"
+    [[ "$sub" == error_max_* ]] && { echo "AUTO_RESULT: stop reason=cap ${sub#error_max_}"; return; }
+  fi
+  grep -o 'AUTO_RESULT: .*' "$log" | tail -1 || true
+}
+# One tab-separated line per session: tokens (sum over models, subagents included), turns, wall time.
+session_metric() {
+  [ -n "$METRICS" ] || return 0
+  mkdir -p "$(dirname "$METRICS")"
+  jq -r --arg at "$(date +%Y-%m-%dT%H:%M)" --arg task "${n:-}" --arg call "${i:-}" --arg stage "$2" --argjson wall "$3" '
+    ([(.modelUsage // {})[]]) as $m | def sum($k): [$m[] | .[$k] // 0] | add // 0;
+    "kind=session\tat=\($at)\ttask=\($task)\tcall=\($call)\tstage=\($stage)\tmodels=\((.modelUsage // {}) | keys | join(","))\tturns=\(.num_turns // 0)\twall_s=\($wall)\tin=\(sum("inputTokens"))\tout=\(sum("outputTokens"))\tcache_read=\(sum("cacheReadInputTokens"))\tcache_write=\(sum("cacheCreationInputTokens"))\tcost_usd=\(.total_cost_usd // 0 | . * 100 | round / 100)\tsubtype=\(.subtype // "")"' \
+    "$1" >>"$METRICS" 2>/dev/null || true
+}
+limit_stop() { stop "$1" "usage limit reached. Run again from this task once the limit resets"; }
+
+pr_state() { gh pr view "$pr" -R "$REPO_SLUG" --json state -q .state 2>/dev/null || echo UNKNOWN; }
+# auto: wait for checks, then merge only if the required checks are SUCCESS on the same head, pinned with --match-head-commit.
+auto_merge() {
+  local head bad
+  head="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" || return 1
+  gh pr checks "$pr" -R "$REPO_SLUG" --watch --interval 30 >/dev/null 2>&1 || true
+  # gh --jq has no --argjson, so pipe the JSON to jq.
+  bad="$(gh pr view "$pr" -R "$REPO_SLUG" --json statusCheckRollup,headRefOid 2>/dev/null | jq -r --argjson req "$REQUIRED_CHECKS" --arg head "$head" '
+    if .headRefOid != $head then "head-moved"
+    else [.statusCheckRollup[] | {n: (.name // .context), c: (.conclusion // .state)}] as $all
+      | if ($all | length) == 0 then "no-checks"
+        elif ($req | length) > 0 then
+          ([$req[] | . as $r | select(([$all[] | select(.n == $r and .c == "SUCCESS")] | length) == 0)] | if length > 0 then "required-not-green:" + join(",") else "ok" end)
+        else ([$all[] | select(.c != "SUCCESS" and .c != "NEUTRAL" and .c != "SKIPPED")] | if length > 0 then "not-green:" + ([.[].n] | join(",")) else "ok" end)
+        end
+    end' 2>/dev/null || echo read-failed)"
+  [ "$bad" = ok ] || { why="$bad"; return 1; }
+  gh pr merge "$pr" -R "$REPO_SLUG" "--$MERGE_METHOD" --match-head-commit "$head" >/dev/null 2>&1 || [ "$(pr_state)" = MERGED ] || { why="gh pr merge failed"; return 1; }
+  say "task-$n PR #$pr checks green on ${head:0:7}, merged (pinned to that commit)"
+}
+# manual: poll until a person merges or closes the PR.
+manual_wait() {
+  local waited=0 st
+  say "task-$n PR #$pr waiting for a person to merge (queue.merge=manual, up to ${MANUAL_WAIT_MIN} min)"
+  while [ "$waited" -lt $(( MANUAL_WAIT_MIN * 60 )) ]; do
+    st="$(pr_state)"
+    [ "$st" = MERGED ] && return 0
+    [ "$st" = CLOSED ] && { why="PR closed without merge"; return 1; }
+    sleep 60; waited=$((waited + 60))
+  done
+  why="not merged within ${MANUAL_WAIT_MIN} min"; return 1
+}
+argval() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p" | head -1; }
+
+p="$(cd "$ROOT" && claude -p "reply with OK" --output-format json 2>/dev/null | jq -r 'if .is_error then .result else "ok" end' 2>/dev/null || true)"
+[ "$p" = ok ] || { echo "claude -p is not usable: ${p:-no answer} (log in with claude /login, or wait for the usage limit)" >&2; exit 1; }
+if [ "$(cfg .queue.require_docker)" = true ]; then docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }; fi
+say "start: $* (repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
+
+for t in "$@"; do
+  # "10+11" -> task=10+11, modules = union of each prompt's modules, type = first prompt's type
+  nums=(); mods=""; typ=""
+  for x in ${t//+/ }; do
+    n1="$(printf '%02d' "$((10#$x))")"; nums+=("$n1")
+    f="$(ls ${PROMPT_GLOB//\{NN\}/$n1} 2>/dev/null | head -1)"
+    [ -n "$f" ] || stop "$n1" "no prompt file (${PROMPT_GLOB//\{NN\}/$n1}). Write it with /sdd-impl:spec"
+    a="$(grep -o '/sdd-impl:impl task=[^`]*' "$f" | head -1 | sed 's#^/sdd-impl:impl ##')"
+    [ -n "$a" ] || stop "$n1" "prompt has no '/sdd-impl:impl task=' run line: $f"
+    mods="$mods,$(argval "$a" modules)"; [ -n "$typ" ] || typ="$(argval "$a" type)"
+  done
+  n="$(IFS=-; echo "${nums[*]}")"
+  mods="$(tr ',' '\n' <<<"$mods" | sed '/^$/d' | awk '!s[$0]++' | paste -sd, -)"
+  args="task=$(IFS=+; echo "${nums[*]}")${mods:+ modules=$mods}${typ:+ type=$typ}"
+
+  i=0
+  while :; do
+    i=$((i+1)); [ "$i" -le "$MAX_SLICES" ] || stop "$n" "more slices than queue.max_slices=$MAX_SLICES"
+    if [ -n "${SDD_IMPL_RESUME_RUN:-}" ]; then
+      r="AUTO_RESULT: ok run=$SDD_IMPL_RESUME_RUN"; SDD_IMPL_RESUME_RUN=""; say "task-$n impl skipped (SDD_IMPL_RESUME_RUN)"
+    else
+      note=""; [ -n "${SDD_IMPL_IMPL_NOTE:-}" ] && { note=$'\n\n'"Evidence from the user to fix on this slice: $SDD_IMPL_IMPL_NOTE"; SDD_IMPL_IMPL_NOTE=""; }
+      say "task-$n impl (#$i): $args"
+      r="$(run "$LOG/$n-$i-impl.log" impl "/sdd-impl:impl $args$note")"
+    fi
+    [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
+    [ "$r" = "AUTO_RESULT: ok done" ] && { say "task-$n all slices merged"; break; }
+    [[ "$r" == "AUTO_RESULT: ok run="* ]] || stop "$n" "impl ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-impl.log)"
+    rundir="${r#AUTO_RESULT: ok run=}"; left=0
+    if [[ "$rundir" == *" slices_left="* ]]; then left="${rundir##* slices_left=}"; left="${left//[^0-9]/}"; rundir="${rundir%% slices_left=*}"; fi
+    left="${left:-0}"
+
+    if [ -n "${SDD_IMPL_RESUME_PR:-}" ]; then
+      r="AUTO_RESULT: ok pr=$SDD_IMPL_RESUME_PR"; SDD_IMPL_RESUME_PR=""; say "task-$n validate skipped (SDD_IMPL_RESUME_PR)"
+    else
+      vnote=""; [ -n "${SDD_IMPL_VALIDATE_NOTE:-}" ] && { vnote=$'\n\n'"User's call for this run: $SDD_IMPL_VALIDATE_NOTE"; SDD_IMPL_VALIDATE_NOTE=""; }
+      say "task-$n validate: $rundir"
+      r="$(run "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote")"
+    fi
+    [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
+    pr="${r#AUTO_RESULT: ok pr=}"; pr="${pr//[^0-9]/}"
+    [[ "$r" == "AUTO_RESULT: ok pr="* && -n "$pr" ]] || stop "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"
+    gh pr view "$pr" -R "$REPO_SLUG" >/dev/null || stop "$n" "PR #$pr not found"
+
+    why=""
+    if [ "$MERGE_MODE" = auto ]; then auto_merge || stop "$n" "PR #$pr not merged: $why"
+    else manual_wait || stop "$n" "PR #$pr: $why"; fi
+    [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$MERGE_MODE" >>"$METRICS" || true
+    say "task-$n merged (PR #$pr), slices left $left"
+    # The next impl run refreshes the slice table with gh, but after the last slice there is no next run: mark it here.
+    for pf in "$OUT"/*/plan.md; do
+      [ -f "$pf" ] && grep -q "| #$pr | submitted |" "$pf" && perl -pi -e "s/\\| #$pr \\| submitted \\|/| #$pr | merged |/" "$pf" || true
+    done
+    [ "$left" -gt 0 ] || break
+  done
+done
+say "done: $*"

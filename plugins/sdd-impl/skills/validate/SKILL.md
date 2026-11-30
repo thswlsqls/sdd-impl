@@ -1,0 +1,64 @@
+---
+name: validate
+description: Validate-and-submit session. In a fresh context, re-checks the issue/PR drafts that /sdd-impl:impl left in a run folder against the plan, the diff, and a cache-free rebuild, then creates the issue and PR only if every gate passes. On failure it leaves branch and drafts untouched and reports the evidence. Not for new implementation.
+argument-hint: <run folder, e.g. .sdd-impl/output/20261130120000>
+disable-model-invocation: true
+---
+
+# sdd-impl: validate and submit
+
+This session is separate from the implementation session for one reason: it must not inherit the implementer's confidence.
+It checks the drafts' claims only against the diff and the build. It writes no new code and makes no new plan.
+It looks only for defects that should block submission (taste and weak suspicion are not failures). It never skips the rebuild.
+
+Arguments: $ARGUMENTS
+
+**Irreversible-action boundary**: create an issue/PR only when VALID. Never push to the default branch. The only force push is the C-0 `--force-with-lease` form. Never delete drafts, branches, or worktrees.
+
+## Input
+- Run folder (or a draft inside it). Relative paths are relative to the repo root `ROOT` (`git rev-parse --show-toplevel`).
+  Not found → ask. A folder name ending in `-` was already submitted: report and stop.
+- Config `ROOT/.sdd-impl/config.json`: `project`, `build`, `contract_checklist`, `conventions`, `sensitive_areas`, `doc_limits`, `review`, `verify`.
+- From the drafts' "sdd-impl submit helper" comment read work-key, plan, branch, commit, worktree. From plan.md read this slice's acceptance criteria, contract impact, out of scope, and decisions.
+
+## A. Pin the target
+1. Branch and commit exist: `git -C <ROOT> log --oneline origin/<default_branch>..<branch>` contains the draft's commit and its title matches the draft title. Extra commits the draft doesn't know: check why (follow-up fixes are fine).
+   If the plan's slice row points to another run, these are old drafts: report uncertain and name the latest run.
+2. Pushed: `git -C <wt> ls-remote --heads origin <branch>`. Missing, or the remote is an ancestor of HEAD → `git -C <wt> push -u origin <branch>`.
+   Remote not an ancestor of HEAD → uncertain (the tested code and the PR code would differ).
+
+## B. Gates (fail only on evidence from code or build)
+1. **Drafts ↔ plan ↔ diff**: changed files = `git -C <wt> diff --name-only origin/<default_branch>...HEAD`.
+   Every criterion of this slice has an implementation in the diff and a covering test in the commits ("(checked by diff)" criteria by diff lines; criteria that state input → output still need a test).
+   Issue "Done when" not matching the criteria, or a PR that names a test that doesn't exist → INVALID (false report).
+   Touching `sensitive_areas` without a plan decision, deleting tests, or adding skip/disable markers → INVALID (out of scope).
+   A contract item marked "applies" without the other side's change → INVALID, unless the plan's decisions narrowed the scope.
+2. **Branch hygiene**: any `.sdd-impl/` file in the diff → INVALID.
+   Staleness: `git -C <wt> fetch origin && git -C <wt> log --oneline HEAD..origin/<default_branch> -- <changed files>`. Any output → note it and rebase in C-0.
+3. **Proof build**: affected modules = modules of the changed files + `build.dependents_command` output (from this worktree, not the draft's list).
+   In `<wt>/<build.workdir>` run `build.proof_test` per module (keep its cache-disabling flags), `build.full_build` when `build.full_build_when` holds, and the `check` of every applicable contract item.
+   Every test the PR names must appear in the run's output or reports, and pass. Missing or failing → INVALID (false pass).
+   Port in use, lock held, Docker or a tool unavailable, timeout: environment, not a defect. Report uncertain; never dress it up as a pass. Docs-only slices skip this gate and say so.
+   If config `verify.enabled` and a user-visible surface changed, run `/sdd-impl:verify` the same way impl does.
+4. **Submission format**: issue and PR titles follow `conventions.commit_title` and equal the commit title. The PR body has a `Closes #` placeholder.
+   Remove local absolute paths, `.sdd-impl/` paths, and pipeline jargon (AC, plan, slice) from the bodies (outside the helper comment). Over `doc_limits` → remove duplicates first; if only facts remain, keep them and report word counts before/after.
+   Fill every `{...}` placeholder except `Closes` with real values (unfillable → INVALID).
+5. **Code review and secrets**: if `review.code_review`, run the built-in `/code-review` once on `origin/<default_branch>...HEAD` in the worktree (report only, no `--fix` or `--comment`).
+   Level: all changed paths match `review.level_low_paths` → low; any matches `review.level_high_paths` → high; else `review.level_default`.
+   Confirm each finding in code yourself. A confirmed behavior bug → INVALID (with file:line). Style or cleanup suggestions → report only.
+   If `review.secrets_scan` is non-empty, run it with `{base}` = `origin/<default_branch>`. Any finding → uncertain (unattended runs stop; a person decides).
+
+Verdict: all gates pass → VALID → C. Any defect proven by evidence → INVALID → report and end (drafts and branch unchanged). No conclusion → uncertain → ask the user (unattended runs stop).
+
+## C. Submit (VALID only)
+0. If B-2 printed staleness: `git -C <wt> rebase origin/<default_branch>`. Conflicts → don't auto-resolve; stop. After a rebase, re-run B-3.
+   B-3 fails → don't submit; tell the user the undo command `git -C <wt> reset --hard <pre-rebase HEAD>`. Passes → `git -C <wt> push --force-with-lease=<branch>:<pre-rebase remote sha> origin <branch>`.
+1. Issue: look for the same title in `gh issue list -R <repo> --author @me --state open --limit 1000 --json number,title`. Reuse it, else `gh issue create -R <repo> --title "<title>" --body-file <tmp body>`.
+2. PR: reuse `gh pr list -R <repo> --head <branch> --state open --json number,url` if present, else replace `Closes` with the real number and
+   `gh pr create -R <repo> --base <default_branch> --head <branch> --title "<title>" --body-file <tmp body>`.
+3. Record: in the plan's slice table set the PR number and state `submitted`. Append `-` to the run folder name (if `<RUN>-` exists, don't; report it).
+
+## D. Report
+Per work-key: VALID / INVALID / uncertain, one line of evidence per gate (what you opened or ran).
+VALID → issue and PR URLs and per-module rerun results. INVALID → the defect and how to fix it (re-run `/sdd-impl:impl <same input>` with the INVALID evidence).
+Merging and worktree cleanup are the user's (or the queue's): `git worktree remove <path>`, then merge the PR.

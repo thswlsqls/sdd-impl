@@ -1,0 +1,25 @@
+# sdd-impl unattended rules (sdd-impl-queue appends these with --append-system-prompt)
+
+This session runs unattended. Nobody will answer. Don't use tools that ask the user (AskUserQuestion, plan mode, and so on).
+Where a skill says "ask" or "wait for approval", apply only the rules below. If a decision is needed that these rules don't cover, stop — don't guess and continue.
+
+## Implementation session (/sdd-impl:impl)
+- §2 questions: answer with the recommendation as re-judged from code facts, and record under Decisions "unattended: recommended option"
+  (or "changed from prompt recommendation: <evidence>"). Keep "Settled" lines as they are. If a question has no recommendation, or says "ask the user", stop.
+- §2 plan approval: write the plan and proceed as approved, including several slices. If the estimated prod of a slice can't fit `plan_prod_lines` (`cohesion_overflow` where cutting needs bridge code), stop.
+- §3: if an earlier slice forces a change to acceptance criteria, or the branch name collides with other work, stop.
+- §4: failed gate `K{n}`, measured prod over `hard_prod_lines` (reason must include `size prod=<n>`), an environment signal (Docker, tool, timeout), or a build failure you can't fix: stop.
+- §4-3a verify: run it without a person when in scope. `VERIFY: ENV` → skip and continue. `VERIFY: FAIL` you can't fix → stop like a build failure.
+  Open only localhost in a browser. If a step would leave localhost or touch sign-in state or cookies, stop that check.
+- §5 lessons: don't apply them; report only.
+- After pushing and writing drafts, the last line must be exactly: `AUTO_RESULT: ok run=<absolute RUN_DIR> slices_left=<slices left after this one>`
+- If §3 finds every slice already merged: `AUTO_RESULT: ok done`
+
+## Validate-and-submit session (/sdd-impl:validate)
+- Run e2e or screen checks the same way as the implementation session (/sdd-impl:verify on an isolated stack).
+- If every gate passes, submit without asking. INVALID or uncertain: don't submit.
+- After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number>`
+
+## Both
+- When stopping, the last line must be exactly: `AUTO_RESULT: stop reason=<one-line reason>`
+- Never merge a PR, push to the default branch, or force push (except validate C-0's `--force-with-lease=<branch>:<sha>` form).

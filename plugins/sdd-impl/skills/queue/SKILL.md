@@ -1,0 +1,36 @@
+---
+name: queue
+description: Starts the unattended queue for spec tasks — for each task, a headless implementation session, then a fresh validate-and-submit session, then waits for CI and merge before the next slice or task. Runs in the background and reports the log folder. Use when the user wants several tasks implemented one after another without supervision.
+argument-hint: <NN> [<NN+MM> ...]  (task numbers in dependency order; '+' bundles tasks into one plan)
+disable-model-invocation: true
+---
+
+# sdd-impl: queue
+
+Arguments: $ARGUMENTS
+
+The queue is a shell script (`sdd-impl-queue`, on PATH from the plugin's `bin/`) that drives `claude -p` sessions.
+Each session gets this plugin's skills plus the unattended rules in `${CLAUDE_PLUGIN_ROOT}/config/unattended-rules.md`, which replace every "ask the user" point with a fixed rule or a stop.
+
+## Before starting
+1. `ROOT` = `git rev-parse --show-toplevel`. Config `ROOT/.sdd-impl/config.json` must exist (else point to `/sdd-impl:init`).
+2. Each task number needs a prompt file with a `/sdd-impl:impl task=` run line (from `/sdd-impl:spec`). List any that are missing and stop.
+3. Show the user what will happen, from the config `queue` block:
+   - merge mode (`manual` waits for a person to merge each PR; `auto` merges on green required checks, pinned to the checked head commit),
+   - permission mode for headless sessions and that the queue blocks merge, force push, default-branch push, and wakeup/monitor tools,
+   - model/effort (empty = the user's normal Claude Code settings).
+   Ask for a go-ahead unless the user's request already said to start.
+
+## Start
+Run in the background from ROOT:
+```bash
+sdd-impl-queue $ARGUMENTS
+```
+The script prints its log folder first (`.sdd-impl/output/_queue/<timestamp>/`, with `summary.log` and one log per session).
+Report that folder and how to stop the queue (kill the script's process; running sessions end with it).
+
+## When it ends
+Read the last lines of `summary.log`. On `STOP`, quote the reason and say what the user can do:
+- a session asked a question or a gate failed → answer it in the task/prompt files, then re-run from that task number;
+- validate INVALID → `SDD_IMPL_IMPL_NOTE="<evidence>" sdd-impl-queue <same task>` passes the evidence to the next implementation session;
+- environment (Docker, ports, timeouts) → fix and re-run; `SDD_IMPL_RESUME_RUN=<run dir>` restarts from validate without re-implementing.
