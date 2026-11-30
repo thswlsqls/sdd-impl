@@ -122,6 +122,8 @@
     "required_checks": [],
     "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. Empty = every reported check must pass and at least one must exist.",
     "manual_wait_min": 1440,
+    "cleanup_merged": true,
+    "$cleanup_merged": "After a merge, remove the slice's worktree, local branch, and remote branch, but only when each is still at the merged PR head and the worktree is clean. false keeps them.",
     "permission_mode": "bypassPermissions",
     "$permission_mode": "Headless sessions cannot answer prompts. bypassPermissions with the queue's deny list is the tested setup; use what your security policy allows.",
     "model": "",

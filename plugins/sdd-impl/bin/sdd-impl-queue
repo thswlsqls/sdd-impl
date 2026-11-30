@@ -148,6 +148,41 @@ auto_merge() {
 }
 # The PR number comes from model output, so check it is this run's PR before waiting on or merging it:
 # head branch = the branch in this run's PR draft, base = default branch, author = the gh login running the queue, state OPEN.
+# After a merge: remove the slice's worktree, local branch, and remote branch so long queues don't pile them up.
+# Each step runs only when it is provably the merged PR's state: PR MERGED, same repository (not a fork), not the default
+# branch, worktree clean with HEAD = the PR head, and branch tips = the PR head. Anything else is skipped and logged.
+# Cleanup never stops the queue (the merge is already done). queue.cleanup_merged=false turns it off.
+cleanup_merged() {
+  [ "$(jq -r '.queue.cleanup_merged // true' "$CONFIG")" = true ] || return 0
+  local info branch head state cross wt cleaned=()
+  info="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefName,headRefOid,state,isCrossRepository -q '"\(.headRefName) \(.headRefOid) \(.state) \(.isCrossRepository)"' 2>/dev/null)" \
+    || { say "task-$n cleanup skipped: cannot read PR #$pr"; return 0; }
+  read -r branch head state cross <<<"$info"
+  if [ "$state" != MERGED ] || [ "$cross" != false ] || [ -z "$branch" ] || [ "$branch" = "$DEFAULT_BRANCH" ]; then
+    say "task-$n cleanup skipped: PR #$pr is $state, cross-repo=$cross, branch=${branch:-?}"; return 0
+  fi
+  wt="$(git -C "$ROOT" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0,10)} $0=="branch " b {print w; exit}')"
+  if [ -n "$wt" ]; then
+    if [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then
+      say "task-$n cleanup: worktree $wt has uncommitted changes, kept (branch kept too)"; return 0
+    elif [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$head" ]; then
+      say "task-$n cleanup: worktree $wt is not at the merged head ${head:0:7}, kept (branch kept too)"; return 0
+    fi
+    git -C "$ROOT" worktree remove "$wt" 2>/dev/null && cleaned+=("worktree") || { say "task-$n cleanup: could not remove worktree $wt"; return 0; }
+  fi
+  if git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+    if [ "$(git -C "$ROOT" rev-parse "refs/heads/$branch")" = "$head" ]; then
+      git -C "$ROOT" branch -D "$branch" >/dev/null 2>&1 && cleaned+=("local branch")
+    else say "task-$n cleanup: local branch $branch moved past the merged head, kept"; fi
+  fi
+  case "$(git -C "$ROOT" ls-remote --heads origin "refs/heads/$branch" 2>/dev/null | awk '{print $1}')" in
+    "") ;;
+    "$head") git -C "$ROOT" push -q origin --delete "$branch" 2>/dev/null && cleaned+=("remote branch") || say "task-$n cleanup: could not delete origin/$branch" ;;
+    *) say "task-$n cleanup: origin/$branch moved past the merged head, kept" ;;
+  esac
+  git -C "$ROOT" worktree prune 2>/dev/null || true
+  [ ${#cleaned[@]} -eq 0 ] || say "task-$n cleaned up $branch: $(IFS=,; echo "${cleaned[*]}" | sed 's/,/, /g')"
+}
 pr_is_ours() {
   local d draft expected info
   for d in "$rundir" "$rundir-"; do [ -d "$d/prs" ] && draft="$(ls "$d"/prs/*-pr.md 2>/dev/null | head -1)" && [ -n "$draft" ] && break; done
@@ -226,6 +261,7 @@ for t in "$@"; do
     else manual_wait || stop "$n" "PR #$pr: $why"; fi
     [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$MERGE_MODE" >>"$METRICS" || true
     say "task-$n merged (PR #$pr), slices left $left"
+    cleanup_merged
     # The next impl run refreshes the slice table with gh, but after the last slice there is no next run: mark it here.
     for pf in "$OUT"/*/plan.md; do
       [ -f "$pf" ] && grep -q "| #$pr | submitted |" "$pf" && perl -pi -e "s/\\| #$pr \\| submitted \\|/| #$pr | merged |/" "$pf" || true

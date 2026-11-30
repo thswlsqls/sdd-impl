@@ -19,6 +19,7 @@ Each session gets this plugin's skills plus the unattended rules in `${CLAUDE_PL
    - merge mode (`manual` waits for a person to merge each PR; `auto` merges on green required checks, pinned to the checked head commit),
    - permission mode for headless sessions and that the queue blocks merge, force push, default-branch push, and wakeup/monitor tools,
    - model/effort (empty = the user's normal Claude Code settings),
+   - cleanup (`queue.cleanup_merged`, default true): after each merge the slice's worktree, local branch, and remote branch are removed when they are still at the merged head,
    - that the deny list is a guard, not a security boundary: the default branch should have server-side branch protection
      (no direct push, required checks), and the token the sessions use should not be able to push to or merge into it.
      Check with `gh api repos/<repo>/branches/<default_branch>/protection`; if it is missing, say so before starting.
