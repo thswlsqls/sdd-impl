@@ -1,0 +1,224 @@
+<p align="right">
+  <a href="./README.md">English</a> | <strong>한국어</strong> | <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="sdd-impl" width="240">
+  </picture>
+</p>
+
+<p align="center">
+  Claude Code용 스펙 기반 구현 파이프라인
+</p>
+
+작성한 스펙을 머지된 PR로 바꾸는 Claude Code 플러그인입니다. task·prompt 쌍을 쓰면 한 세션이 코드를 읽고 계획을 세운 뒤, 리뷰어가 한 번에 읽을 수 있는 PR 조각으로 나눠 git worktree에서 조각 하나를 구현합니다. 컨텍스트를 새로 시작한 두 번째 세션이 계획, diff, 캐시를 끈 빌드로 다시 확인한 다음에야 이슈와 PR을 엽니다. 큐는 여러 작업을 이어서 무인으로 돌립니다.
+
+하니스는 일부러 얇게 두었습니다. 읽기, 설계, 구현, 테스트는 역할별 서브에이전트 없이 Claude Code 메인 루프가 직접 합니다. 플러그인이 더하는 것은 세 가지뿐이라 모델과 하니스가 좋아지면 그대로 덕을 봅니다.
+
+1. **의도 전달**: task·prompt 쌍이 목표, 수용 기준, 먼저 읽을 곳, 추천안이 붙은 질문, 이미 정한 결정을 세션에 넘깁니다.
+2. **작업 분할**: 코드를 읽은 뒤 리뷰 예산(`review_budget`)으로 PR 경계를 긋습니다. 조각 하나가 브랜치 하나, worktree 하나, PR 하나입니다.
+3. **세션 분리와 큐**: 구현 세션과 검증 세션은 컨텍스트를 나누지 않습니다. 이슈와 PR은 검증 세션만 열 수 있습니다. 큐는 각 세션의 마지막 줄(`AUTO_RESULT`)을 보고 다음 단계로 넘어갑니다.
+
+모델과 effort는 고정하지 않습니다. 비워 두면 모든 세션이 평소 Claude Code 설정을 따릅니다.
+
+## 동작 방식
+
+```mermaid
+flowchart TD
+  I["/sdd-impl:init<br/>.sdd-impl/config.json"] --> S["/sdd-impl:spec<br/>task + prompt"]
+  S --> P["/sdd-impl:impl<br/>계획 + 조각"]
+  P --> A{{"계획 승인<br/>(한 번)"}}
+  A --> W["조각 하나 구현<br/>worktree에서<br/>시험, push, 초안"]
+  W --> V["/sdd-impl:validate<br/>새 세션<br/>게이트 5개"]
+  V -->|VALID| PR["이슈 + PR"]
+  V -->|INVALID 또는 불확실| R["근거 보고<br/>제출하지 않음"]
+  PR --> M["머지<br/>manual 또는 auto"]
+  M -->|조각이 남음| W
+```
+
+| 단계 | 명령 | 하는 일 |
+|---|---|---|
+| 0 | `/sdd-impl:init` | 저장소의 빌드 파일, CI, 기여 문서를 읽고 `.sdd-impl/config.json` 초안을 씁니다(승인 뒤 저장) |
+| 1 | `/sdd-impl:spec <설계 문서 \| issue=#N \| 설명>` | task·prompt 쌍을 씁니다. 수용 기준, 제약, 추천안이 붙은 질문이 들어갑니다 |
+| 2 | `/sdd-impl:impl task=01` | 계획과 조각을 한 번에 승인받고, 조각 하나를 worktree에서 구현해 push한 뒤 이슈·PR 초안을 남깁니다 |
+| 3 | 새 세션에서 `/sdd-impl:validate <run 폴더>` | 게이트 5개를 거쳐 이슈와 PR을 엽니다 |
+| 4 | `/sdd-impl:queue 01 02+03` 또는 터미널에서 `sdd-impl-queue 01 02+03` | 2 → 3 → 머지를 task마다 무인으로 반복합니다 |
+
+`/sdd-impl:verify`는 `verify.enabled`가 켜져 있을 때 impl과 validate가 부릅니다. 격리된 로컬 스택을 띄우고, 바뀐 흐름을 브라우저나 요청으로 확인하고, e2e 명령을 돌린 뒤 결과와 상관없이 스택을 내립니다.
+
+<details>
+<summary>조각의 상태</summary>
+
+상태는 plan의 조각 표 하나뿐입니다. 다음 실행이 이 표를 읽고 `gh`로 PR 상태를 갱신하므로, 앞 조각이 기본 브랜치에 들어가기 전에는 다음 조각을 시작하지 않습니다.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> planned
+  planned --> pushed: impl이 브랜치를 push하고 초안을 씀
+  pushed --> submitted: validate가 게이트를 통과하고 PR을 엶
+  submitted --> merged: 사람이나 큐가 머지
+  submitted --> closed: 머지 없이 닫힘
+  merged --> [*]
+```
+
+조각은 리뷰어가 따로 판단할 수 있는 수용 기준 묶음 단위로 자릅니다. 조각마다 예상 제품 코드 줄 수는 `plan_prod_lines`(기본 320) 안에 둡니다. 실측이 예상보다 1.25배쯤 커지는 몫을 미리 뺀 값입니다. 실측이 `hard_prod_lines`(500)를 넘으면 세션이 멈춥니다.
+
+</details>
+
+<details>
+<summary>검증 게이트</summary>
+
+검증 세션을 따로 두는 이유는 구현한 쪽의 확신을 물려받지 않기 위해서입니다. 초안의 주장을 diff와 빌드로만 확인하고, 근거가 있을 때만 실패로 판정합니다.
+
+```mermaid
+flowchart TD
+  A["A. 대상 확정<br/>브랜치, 커밋, push"] --> B1["B1. 초안 vs 계획 vs diff<br/>모든 기준에 구현과 시험"]
+  B1 --> B2["B2. 브랜치 정합<br/>.sdd-impl/ 파일 없음, 뒤처짐"]
+  B2 --> B3["B3. 빌드 실증<br/>캐시 끔, 적힌 시험이 실제로 돎"]
+  B3 --> B4["B4. 제출 형식<br/>제목, 빈칸, 분량"]
+  B4 --> B5["B5. /code-review + 비밀값 검사"]
+  B5 --> D{판정}
+  D -->|VALID| C["C. 뒤처졌으면 rebase<br/>이슈 + PR 열기"]
+  D -->|INVALID| X["결함 보고<br/>브랜치와 초안은 그대로"]
+  D -->|불확실| H["사람에게 묻기<br/>큐는 멈춤"]
+```
+
+포트 사용 중, Docker나 도구 없음, 시간 초과는 결함이 아니라 환경입니다. 이때 판정은 불확실이고, 통과로 꾸미지 않습니다.
+
+</details>
+
+## 무인 큐
+
+```mermaid
+sequenceDiagram
+  participant Q as sdd-impl-queue
+  participant I as 구현 세션
+  participant V as 검증 세션
+  participant G as GitHub
+  Q->>I: claude -p "/sdd-impl:impl task=NN" + 무인 규칙
+  I->>G: 조각 브랜치 push
+  I-->>Q: AUTO_RESULT: ok run={dir} slices_left={n}
+  Q->>V: claude -p "/sdd-impl:validate {dir}"
+  V->>G: 이슈 + PR 열기
+  V-->>Q: AUTO_RESULT: ok pr={number}
+  Q->>G: 이번 run의 PR인가? (head 브랜치, base, 작성자)
+  alt queue.merge = auto
+    Q->>G: 검사를 기다려 확인한 head에 고정해 머지
+  else queue.merge = manual
+    Q->>G: 사람이 머지할 때까지 확인
+  end
+  Q->>Q: 다음 조각, 그다음 task
+```
+
+- 세션마다 [unattended-rules.md](plugins/sdd-impl/config/unattended-rules.md)를 `--append-system-prompt`로 붙입니다. 스킬이 사람에게 묻는 자리는 모두 "추천안 채택" 아니면 "정지"로 바뀝니다.
+- 금지 도구: `gh pr merge`, force push(검증 세션의 `--force-with-lease=<branch>:<sha>` 한 형태만 허용), 기본 브랜치 push, 깨우기와 Monitor. 구현 세션은 추가로 `gh issue/pr create`와 `git add -A`·`.`도 막힙니다.
+- 머지로 끝나지 않으면 큐는 멈춥니다. 이유는 `summary.log` 마지막 줄에 있습니다. 고친 뒤 그 task 번호부터 다시 실행합니다. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, `SDD_IMPL_RESUME_PR`로 멈춘 task를 이어서 할 수 있습니다(`sdd-impl-queue` 머리 주석 참고).
+
+### 머지 관문
+
+PR 번호는 모델 출력에서 나오므로, 큐는 기다리거나 머지하기 전에 GitHub와 대조합니다.
+
+```mermaid
+flowchart TD
+  S["AUTO_RESULT: ok pr=N"] --> O{"이번 run의 PR인가?<br/>head 브랜치 = 초안의 브랜치<br/>base = 기본 브랜치<br/>작성자 = gh 로그인"}
+  O -- 아니오 --> STOP(["큐 정지"])
+  O -- 예 --> M{"queue.merge"}
+  M -- manual --> W["사람이 머지할 때까지 대기"]
+  M -- auto --> F{"파일 목록을 끝까지 읽었나?<br/>.github/ 아래 변경 없음?<br/>head 그대로?"}
+  F -- 아니오 --> STOP
+  F -- 예 --> C{"고정한 head의 검사<br/>필수 이름이 모두 SUCCESS"}
+  C -- 아니오 --> STOP
+  C -- 예 --> G["gh pr merge --match-head-commit"]
+```
+
+> [!IMPORTANT]
+> 금지 목록은 보안 경계가 아니라 안전장치입니다. 명령 접두어로 막는 규칙이라 다른 모양의 명령으로 돌아갈 수 있습니다. 기본 브랜치에 서버 쪽 보호(직접 push 금지, 필수 검사, 가능하면 리뷰)를 걸고, 세션이 쓰는 토큰은 기본 브랜치에 push하거나 머지할 수 없는 권한으로 두세요.
+
+## 필요한 것
+
+- Claude Code 2.1.332 이상
+- `git`, `gh`(로그인), `jq`, `bash`, `perl`
+- `review.secrets_scan`을 쓰면 `gitleaks`(기본으로 켜져 있음)
+- GitHub 저장소. `queue.merge=auto`를 쓰려면 필수 CI 검사도 있어야 합니다
+
+## 설치
+
+```bash
+claude plugin marketplace add thswlsqls/sdd-impl
+claude plugin install sdd-impl@sdd-impl
+```
+
+팀 저장소에서 쓰려면 저장소의 `.claude/settings.json`에 아래를 넣습니다. 이것만으로는 설치되지 않으므로 사람마다 `claude plugin install sdd-impl@sdd-impl --scope project`를 한 번 실행합니다.
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "sdd-impl": { "source": { "source": "github", "repo": "thswlsqls/sdd-impl" } }
+  },
+  "enabledPlugins": { "sdd-impl@sdd-impl": true }
+}
+```
+
+플러그인 옵션 `worktree_root`(선택)로 내 기계에서 worktree를 만들 위치를 정합니다. `/plugin configure sdd-impl@sdd-impl`나 `claude plugin install sdd-impl@sdd-impl --config worktree_root=<dir>`로 설정합니다.
+
+## 프로젝트 파일
+
+```
+<repo>/.sdd-impl/
+├── config.json          # 저장소 사실: 빌드·시험 명령, 계약 체크리스트, 고감도 경로, 리뷰 예산, verify와 queue
+├── inputs/tasks/        # task-NN-*.md
+├── inputs/prompts/      # prompt-NN-*.md
+├── .gitignore           # output/
+└── output/              # (git 밖) <work-key>/plan.md, <run>/{issues,prs}/, _queue/ 로그, _metrics.tsv
+```
+
+| config 블록 | 담는 것 |
+|---|---|
+| `project`, `paths` | 저장소 이름, 기본 브랜치, 코드 루트, inputs·output·worktree 위치 |
+| `build` | 단위 시험, 캐시를 끈 증명 시험, 전체 빌드와 그 조건, 모듈의 의존 모듈 |
+| `contract_checklist` | 변경 하나가 양쪽을 같은 커밋에서 바꿔야 하는 자리와 각각의 check 명령 |
+| `conventions`, `sensitive_areas` | 커밋 제목 형식, 언어, 시험·린트 규칙, 스펙 없이 건드리지 않는 경로 |
+| `review_budget`, `doc_limits` | 조각 크기 상한, 이슈·PR·계획 분량 상한 |
+| `verify`, `review` | 격리 스택 명령과 e2e, 경로별 코드 리뷰 수준, 비밀값 검사 |
+| `queue` | 머지 방식, 필수 검사, 권한 모드, 선택적 모델·effort 고정, 상한 |
+
+설명이 달린 전체 예시는 [config.example.json](plugins/sdd-impl/config/config.example.json)에 있습니다. `$`로 시작하는 키는 설명입니다.
+
+## 저장소 구성
+
+```
+.claude-plugin/marketplace.json     # 이 저장소는 플러그인 하나짜리 marketplace
+plugins/sdd-impl/
+├── .claude-plugin/plugin.json
+├── skills/{init,spec,impl,validate,verify,queue}/SKILL.md
+├── skills/impl/templates/          # plan.md, issue.md, pr.md
+├── skills/spec/templates/          # task.md, prompt.md
+├── bin/sdd-impl-queue              # 플러그인이 켜져 있으면 Bash 도구 PATH에 들어감
+├── bin/sdd-impl-size
+└── config/{config.example.json,unattended-rules.md}
+```
+
+## 현재 상태와 한계
+
+- v0.1입니다. 시험한 것: 플러그인과 marketplace 검증, GitHub에서 설치, headless에서 스킬 로드, 임시 저장소에서 impl(push, 초안)과 validate(게이트)까지 큐 실행. 머지 관문은 `gh` 응답을 흉내 낸 단위 시험으로 확인했습니다.
+- 실제 GitHub 저장소에서 PR 생성과 머지까지 끝에서 끝으로 돌려 보지는 않았습니다.
+- `sdd-impl-queue`는 macOS에서 시험한 bash 스크립트입니다. 이식 가능한 도구만 쓰지만(`sed -i` 대신 `perl -pi`) Linux에서는 돌려 보지 않았습니다.
+- task 하나에서 조각은 한 번에 하나씩입니다. 앞 조각이 머지된 뒤에야 다음 조각을 시작합니다.
+
+## 개발
+
+```bash
+claude --plugin-dir ./plugins/sdd-impl              # 설치 없이 로드
+claude plugin validate . --strict                     # marketplace
+claude plugin validate ./plugins/sdd-impl --strict    # 플러그인
+SDD_IMPL_PLUGIN_DIR=$PWD/plugins/sdd-impl plugins/sdd-impl/bin/sdd-impl-queue 01   # 큐를 개발판으로
+```
+
+릴리스마다 `plugin.json`의 `version`을 올립니다. 설치된 사본은 이 값이 바뀔 때만 업데이트됩니다.
+
+## 라이선스
+
+[MIT](LICENSE)

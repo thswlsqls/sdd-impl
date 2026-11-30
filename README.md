@@ -1,27 +1,157 @@
-# sdd-impl
+<p align="right">
+  <strong>English</strong> | <a href="./README.ko.md">한국어</a> | <a href="./README.zh-CN.md">简体中文</a>
+</p>
 
-Spec-driven implementation pipeline for Claude Code. Write task/prompt specs, let one session plan and implement a reviewable PR slice in a git worktree, let a fresh session re-check and submit it, and queue tasks so they run back to back unattended.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="sdd-impl" width="240">
+  </picture>
+</p>
 
-Claude Code용 스펙 기반 구현 파이프라인입니다. 작업 지시(task·prompt 쌍)를 쓰면, 구현 세션이 리뷰할 수 있는 크기의 PR 조각으로 나눠 worktree에서 구현합니다. 그 결과는 새 세션이 다시 확인한 뒤 제출하고, 큐가 여러 작업을 이어서 무인으로 돌립니다.
+<p align="center">
+  Spec-driven implementation pipeline for Claude Code
+</p>
 
-## 설계 원칙
+A Claude Code plugin that turns written specs into merged pull requests. You write a task/prompt spec pair. One session reads the code, plans, cuts the work into PR slices a reviewer can read at once, and implements one slice in a git worktree. A second session, with a fresh context, re-checks the slice against the plan, the diff, and a cache-free rebuild before it opens the issue and PR. A queue runs tasks back to back, unattended.
 
-하니스를 얇게 둡니다. 탐색, 설계, 구현, 테스트는 Claude Code 메인 루프가 직접 합니다. 이 플러그인이 더하는 것은 세 가지뿐이라 모델과 하니스가 좋아지면 그대로 덕을 봅니다.
+The harness is thin on purpose. Reading, design, coding, and testing are done by the Claude Code main loop itself, with no role subagents. The plugin adds only three things, so model and harness upgrades carry straight through:
 
-1. **의도 전달**: `inputs/`의 task·prompt 쌍이 세션에 맥락을 줍니다. 먼저 읽을 곳, 질문과 추천안, 확정 사항이 들어갑니다.
-2. **작업 분할**: 코드를 읽은 뒤 리뷰 예산(`review_budget`)으로 PR 경계를 긋습니다. 조각 하나가 브랜치 하나, worktree 하나, PR 하나입니다.
-3. **세션 분리와 큐**: 구현 세션과 검증·제출 세션은 컨텍스트를 나눕니다. 검증 세션은 diff와 캐시를 끈 빌드로만 판단하고, 이슈·PR 생성 권한은 여기에만 있습니다. 큐는 세션 마지막 줄의 `AUTO_RESULT`로 다음 단계를 정합니다.
+1. **Intent**: the task/prompt pair carries the goal, acceptance criteria, what to read first, open questions with recommended answers, and decisions already made.
+2. **Slicing**: PR boundaries are drawn after reading the code, by a review budget (`review_budget`). One slice = one branch = one worktree = one PR.
+3. **Separate sessions and a queue**: the implementation and validation sessions don't share context. Only the validation session may open issues and PRs. The queue moves on by the last line of each session (`AUTO_RESULT`).
 
-모델과 effort를 고정하지 않습니다. 비워 두면 평소 Claude Code 설정을 따르므로, 하니스나 모델이 바뀌어도 config를 고칠 필요가 없습니다.
+Model and effort are not pinned. Leave them empty and every session uses your normal Claude Code settings.
 
-## 설치
+## How it works
+
+```mermaid
+flowchart TD
+  I["/sdd-impl:init<br/>.sdd-impl/config.json"] --> S["/sdd-impl:spec<br/>task + prompt"]
+  S --> P["/sdd-impl:impl<br/>plan + slices"]
+  P --> A{{"Approve the plan<br/>(once)"}}
+  A --> W["Implement one slice<br/>in a worktree<br/>tests, push, drafts"]
+  W --> V["/sdd-impl:validate<br/>fresh session<br/>5 gates"]
+  V -->|VALID| PR["Issue + PR"]
+  V -->|INVALID or uncertain| R["Report evidence<br/>nothing submitted"]
+  PR --> M["Merge<br/>manual or auto"]
+  M -->|slices left| W
+```
+
+| Step | Command | What it does |
+|---|---|---|
+| 0 | `/sdd-impl:init` | Reads the repo's build files, CI, and contributing docs, and drafts `.sdd-impl/config.json` (saved after your approval) |
+| 1 | `/sdd-impl:spec <design doc \| issue=#N \| text>` | Writes task/prompt pairs: acceptance criteria, constraints, questions with recommended answers |
+| 2 | `/sdd-impl:impl task=01` | Shows the plan and slices for one approval, implements one slice in a worktree, pushes it, and leaves issue/PR drafts |
+| 3 | `/sdd-impl:validate <run folder>` in a new session | Runs 5 gates, then opens the issue and PR |
+| 4 | `/sdd-impl:queue 01 02+03` or `sdd-impl-queue 01 02+03` in a terminal | Repeats 2 → 3 → merge for each task, unattended |
+
+`/sdd-impl:verify` is called by impl and validate when `verify.enabled` is on. It starts an isolated local stack, walks the changed flow in a browser or with requests, runs the e2e command, and always tears the stack down.
+
+<details>
+<summary>Slice lifecycle</summary>
+
+The plan's slice table is the only state. The next run reads it and refreshes PR states with `gh`, so a slice never starts before the previous one is on the default branch.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> planned
+  planned --> pushed: impl pushes the branch and writes drafts
+  pushed --> submitted: validate passes the gates and opens the PR
+  submitted --> merged: a person or the queue merges
+  submitted --> closed: closed without merge
+  merged --> [*]
+```
+
+Slices are cut where a reviewer can judge a group of acceptance criteria on its own. Estimated production lines per slice stay under `plan_prod_lines` (320 by default; measured size usually comes out about 1.25× the estimate). Measured size over `hard_prod_lines` (500) stops the session.
+
+</details>
+
+<details>
+<summary>Validation gates</summary>
+
+The validation session exists so it does not inherit the implementer's confidence. It checks the drafts' claims only against the diff and the build, and fails only on evidence.
+
+```mermaid
+flowchart TD
+  A["A. Pin the target<br/>branch, commit, push"] --> B1["B1. Drafts vs plan vs diff<br/>every criterion implemented and tested"]
+  B1 --> B2["B2. Branch hygiene<br/>no .sdd-impl/ files, staleness"]
+  B2 --> B3["B3. Proof build<br/>caches off, named tests ran"]
+  B3 --> B4["B4. Submission format<br/>titles, placeholders, length"]
+  B4 --> B5["B5. /code-review + secrets scan"]
+  B5 --> D{Verdict}
+  D -->|VALID| C["C. Rebase if stale<br/>open issue + PR"]
+  D -->|INVALID| X["Report the defect<br/>branch and drafts untouched"]
+  D -->|uncertain| H["Ask a person<br/>the queue stops"]
+```
+
+Port in use, Docker or a tool missing, or a timeout is the environment, not a defect: the verdict is uncertain, never a pass.
+
+</details>
+
+## Unattended queue
+
+```mermaid
+sequenceDiagram
+  participant Q as sdd-impl-queue
+  participant I as impl session
+  participant V as validate session
+  participant G as GitHub
+  Q->>I: claude -p "/sdd-impl:impl task=NN" + unattended rules
+  I->>G: push the slice branch
+  I-->>Q: AUTO_RESULT: ok run={dir} slices_left={n}
+  Q->>V: claude -p "/sdd-impl:validate {dir}"
+  V->>G: open issue + PR
+  V-->>Q: AUTO_RESULT: ok pr={number}
+  Q->>G: is this the run's PR? (head branch, base, author)
+  alt queue.merge = auto
+    Q->>G: wait for checks, merge pinned to the checked head
+  else queue.merge = manual
+    Q->>G: poll until a person merges
+  end
+  Q->>Q: next slice, then next task
+```
+
+- Each session gets [unattended-rules.md](plugins/sdd-impl/config/unattended-rules.md) through `--append-system-prompt`. Every point where a skill would ask becomes "adopt the recommendation" or "stop".
+- Blocked tools: `gh pr merge`, force push (except validate's `--force-with-lease=<branch>:<sha>`), pushes to the default branch, wakeups and monitors. The implementation session also cannot run `gh issue/pr create` or `git add -A`/`.`.
+- Anything that does not end in a merge stops the queue. The reason is the last line of `summary.log`. Fix it and run again from that task number. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, and `SDD_IMPL_RESUME_PR` resume a stopped task (see the header of `sdd-impl-queue`).
+
+### Merge gate
+
+The PR number comes from model output, so the queue checks it against GitHub before it waits or merges.
+
+```mermaid
+flowchart TD
+  S["AUTO_RESULT: ok pr=N"] --> O{"This run's PR?<br/>head branch = draft branch<br/>base = default branch<br/>author = gh login"}
+  O -- no --> STOP(["Stop the queue"])
+  O -- yes --> M{"queue.merge"}
+  M -- manual --> W["Wait until a person merges"]
+  M -- auto --> F{"Full file list read?<br/>nothing under .github/?<br/>head unchanged?"}
+  F -- no --> STOP
+  F -- yes --> C{"Checks on the pinned head<br/>every required name SUCCESS"}
+  C -- no --> STOP
+  C -- yes --> G["gh pr merge --match-head-commit"]
+```
+
+> [!IMPORTANT]
+> The deny list is a guard, not a security boundary: a prefix rule can be sidestepped by a differently shaped command. Protect the default branch on the server (no direct pushes, required checks, reviews where you can), and give the sessions a token that cannot push to or merge into it.
+
+## Requirements
+
+- Claude Code 2.1.332 or later
+- `git`, `gh` (logged in), `jq`, `bash`, `perl`
+- `gitleaks` when `review.secrets_scan` is set (on by default)
+- A GitHub repository. `queue.merge=auto` also needs required CI checks
+
+## Installation
 
 ```bash
 claude plugin marketplace add thswlsqls/sdd-impl
 claude plugin install sdd-impl@sdd-impl
 ```
 
-팀 저장소에서 쓰려면 저장소의 `.claude/settings.json`에 아래를 넣습니다. 이것만으로는 설치되지 않으므로 사람마다 `claude plugin install sdd-impl@sdd-impl --scope project`를 한 번 실행합니다.
+For a team repository, add this to the repo's `.claude/settings.json`. It does not install anything by itself: each person runs `claude plugin install sdd-impl@sdd-impl --scope project` once.
 
 ```json
 {
@@ -32,53 +162,63 @@ claude plugin install sdd-impl@sdd-impl
 }
 ```
 
-필요한 도구: `git`, `gh`(로그인), `jq`. `review.secrets_scan`을 쓰면 `gitleaks`도 필요합니다. Claude Code 2.1.332 이상이 필요합니다.
+Plugin option `worktree_root` (optional) sets where worktrees go on your machine. Set it with `/plugin configure sdd-impl@sdd-impl` or `claude plugin install sdd-impl@sdd-impl --config worktree_root=<dir>`.
 
-## 사용 순서
-
-| 단계 | 명령 | 하는 일 |
-|---|---|---|
-| 0 | `/sdd-impl:init` | 저장소의 빌드 파일, CI, 기여 문서를 읽고 `.sdd-impl/config.json` 초안을 씁니다(승인 뒤 저장) |
-| 1 | `/sdd-impl:spec <설계 문서 \| issue=#N \| 설명>` | task·prompt 쌍을 씁니다(수용 기준, 제약, 질문과 추천안) |
-| 2 | `/sdd-impl:impl task=01` | 계획과 PR 조각을 한 번에 승인받고, 조각 하나를 worktree에서 구현해 push한 뒤 이슈·PR 초안을 남깁니다 |
-| 3 | 새 세션에서 `/sdd-impl:validate <run 폴더>` | 게이트 5개(초안·계획·diff, 브랜치 정합, 캐시 끈 빌드, 제출 형식, 코드 리뷰와 비밀값 검사)를 거쳐 이슈·PR을 제출합니다 |
-| 4 | `/sdd-impl:queue 01 02+03` 또는 터미널에서 `sdd-impl-queue 01 02+03` | 2→3→머지 대기를 task마다 무인으로 반복합니다 |
-
-`/sdd-impl:verify`는 `verify.enabled`일 때 impl과 validate가 부릅니다. 격리된 로컬 스택을 띄우고 브라우저나 요청으로 흐름을 확인한 뒤 스택을 내립니다.
-
-## 프로젝트 파일
+## Project files
 
 ```
 <repo>/.sdd-impl/
-├── config.json          # 저장소 사실: 빌드·시험 명령, 계약 체크리스트, 고감도 경로, 리뷰 예산, verify·queue 설정
+├── config.json          # repo facts: build/test commands, contract checklist, sensitive paths, review budget, verify and queue
 ├── inputs/tasks/        # task-NN-*.md
 ├── inputs/prompts/      # prompt-NN-*.md
 ├── .gitignore           # output/
-└── output/              # (git 밖) <work-key>/plan.md, <run>/{issues,prs}/, _queue/ 로그, _metrics.tsv
+└── output/              # (not in git) <work-key>/plan.md, <run>/{issues,prs}/, _queue/ logs, _metrics.tsv
 ```
 
-예시 config는 [plugins/sdd-impl/config/config.example.json](plugins/sdd-impl/config/config.example.json)에 있습니다. `$`로 시작하는 키는 설명입니다.
+| Config block | What it holds |
+|---|---|
+| `project`, `paths` | Repo slug, default branch, code root, where inputs, outputs, and worktrees live |
+| `build` | Unit test, cache-free proof test, full build and when to run it, dependents of a module |
+| `contract_checklist` | Places where one change must update two sides in the same commit, each with a check command |
+| `conventions`, `sensitive_areas` | Commit title format, languages, test and lint rules; paths not to touch without a spec |
+| `review_budget`, `doc_limits` | Slice size limits; issue, PR, and plan length limits |
+| `verify`, `review` | Isolated stack commands and e2e; code review level by path, secrets scan |
+| `queue` | Merge mode, required checks, permission mode, optional model/effort pin, caps |
 
-## 무인 큐
+The full example with comments is [config.example.json](plugins/sdd-impl/config/config.example.json). Keys starting with `$` are comments.
 
-- 세션마다 [unattended-rules.md](plugins/sdd-impl/config/unattended-rules.md)를 `--append-system-prompt`로 붙입니다. 사람에게 묻는 자리는 추천안 채택이나 정지로 바뀝니다.
-- 금지 도구: `gh pr merge`, force push(검증 세션의 `--force-with-lease=<branch>:<sha>` 한 형태만 허용), 기본 브랜치 push, 깨우기·Monitor. 구현 세션은 추가로 `gh issue/pr create`와 `git add -A`·`.`가 막힙니다.
-- 머지: `queue.merge=manual`(기본)은 사람이 머지할 때까지 기다립니다. `auto`는 필수 검사가 head 커밋에서 모두 통과했을 때만 그 커밋에 고정(`--match-head-commit`)해 머지합니다.
-- 권한 모드: headless 세션은 질문에 답할 수 없습니다. 기본값 `bypassPermissions`와 위 금지 목록 조합으로 시험했습니다. 조직 정책에 맞게 `queue.permission_mode`를 정하세요.
-- **금지 목록은 보안 경계가 아닙니다.** 명령 접두어로 막는 것이라 다른 모양의 명령으로 돌아갈 수 있습니다. 큐를 돌리는 저장소는 기본 브랜치에 서버 쪽 branch protection(직접 push 금지, 필수 검사, 가능하면 리뷰)을 걸고, 세션이 쓰는 토큰은 기본 브랜치에 push하거나 머지할 수 없는 권한으로 두세요.
-- 큐는 머지하거나 기다리기 전에 PR이 이번 run의 것인지 확인합니다. head 브랜치가 run 초안의 브랜치와 같고, base가 기본 브랜치이며, 작성자가 큐를 돌리는 `gh` 로그인이어야 합니다. `auto`는 같은 이름의 검사가 모두 통과해야 머지하고, `.github/` 아래를 바꾼 PR(이름 바꾸기 포함)이나 파일 목록을 끝까지 읽지 못한 PR은 자동 머지하지 않습니다.
-- 구독만 쓰려면 `queue.subscription_only=true`로 둡니다. API 키 환경 변수를 지우고 시작합니다.
-- 멈추면 `summary.log` 마지막 줄에 이유가 있습니다. 고친 뒤 그 task 번호부터 다시 실행합니다. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, `SDD_IMPL_RESUME_PR`로 이어서 할 수 있습니다(`sdd-impl-queue` 머리 주석 참고).
+## Repository layout
 
-## 개발
+```
+.claude-plugin/marketplace.json     # this repo is a one-plugin marketplace
+plugins/sdd-impl/
+├── .claude-plugin/plugin.json
+├── skills/{init,spec,impl,validate,verify,queue}/SKILL.md
+├── skills/impl/templates/          # plan.md, issue.md, pr.md
+├── skills/spec/templates/          # task.md, prompt.md
+├── bin/sdd-impl-queue              # on the Bash tool's PATH while the plugin is enabled
+├── bin/sdd-impl-size
+└── config/{config.example.json,unattended-rules.md}
+```
+
+## Status and limitations
+
+- v0.1. Tested: plugin and marketplace validation, install from GitHub, headless skill loading, and a queue run on a scratch repository through impl (push, drafts) and validate (gates). The merge gate is unit-tested with stubbed `gh` responses.
+- Not yet run end to end against a real GitHub repository through PR creation and merge.
+- `sdd-impl-queue` is a bash script tested on macOS. It uses only portable tools (`perl -pi` instead of `sed -i`), but Linux has not been tried.
+- One slice at a time per task: a slice starts only after the previous one is merged.
+
+## Development
 
 ```bash
-claude --plugin-dir ./plugins/sdd-impl              # 설치 없이 로드
+claude --plugin-dir ./plugins/sdd-impl              # load without installing
 claude plugin validate . --strict                     # marketplace
-claude plugin validate ./plugins/sdd-impl --strict    # 플러그인
-SDD_IMPL_PLUGIN_DIR=$PWD/plugins/sdd-impl plugins/sdd-impl/bin/sdd-impl-queue 01   # 큐를 개발판으로
+claude plugin validate ./plugins/sdd-impl --strict    # plugin
+SDD_IMPL_PLUGIN_DIR=$PWD/plugins/sdd-impl plugins/sdd-impl/bin/sdd-impl-queue 01   # queue with the dev copy
 ```
+
+Bump `version` in `plugin.json` with every release; installed copies update only when it changes.
 
 ## License
 
-MIT
+[MIT](LICENSE)
