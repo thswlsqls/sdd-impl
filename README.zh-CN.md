@@ -5,7 +5,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="sdd-impl" width="240">
+    <img src="assets/logo-light.svg" alt="sdd-impl" width="300">
   </picture>
 </p>
 
