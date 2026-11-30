@@ -153,7 +153,7 @@ auto_merge() {
 # branch, worktree clean with HEAD = the PR head, and branch tips = the PR head. Anything else is skipped and logged.
 # Cleanup never stops the queue (the merge is already done). queue.cleanup_merged=false turns it off.
 cleanup_merged() {
-  [ "$(jq -r '.queue.cleanup_merged // true' "$CONFIG")" = true ] || return 0
+  [ "$(jq -r '.queue.cleanup_merged != false' "$CONFIG")" = true ] || return 0
   local info branch head state cross wt cleaned=()
   info="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefName,headRefOid,state,isCrossRepository -q '"\(.headRefName) \(.headRefOid) \(.state) \(.isCrossRepository)"' 2>/dev/null)" \
     || { say "task-$n cleanup skipped: cannot read PR #$pr"; return 0; }
