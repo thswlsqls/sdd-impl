@@ -115,9 +115,15 @@ pr_state() { gh pr view "$pr" -R "$REPO_SLUG" --json state -q .state 2>/dev/null
 auto_merge() {
   local head bad
   head="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" || return 1
-  # A PR can add or edit a workflow that reports a check with a required name. Such PRs are merged by a person.
-  if gh pr view "$pr" -R "$REPO_SLUG" --json files -q '.files[].path' 2>/dev/null | grep -q '^\.github/workflows/'; then
-    why="PR changes .github/workflows (auto merge refused; merge it yourself)"; return 1
+  # A PR can add or edit a workflow or action that reports a check with a required name. Such PRs are merged by a person.
+  # Fail closed: read every page of the file list (old paths of renames too) and refuse if it can't be read completely.
+  local files count listed
+  count="$(gh pr view "$pr" -R "$REPO_SLUG" --json changedFiles -q .changedFiles 2>/dev/null)" || { why="cannot read PR #$pr file count"; return 1; }
+  files="$(gh api --paginate "repos/$REPO_SLUG/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null)" || { why="cannot read PR #$pr file list"; return 1; }
+  listed="$(gh api --paginate "repos/$REPO_SLUG/pulls/$pr/files" --jq '.[].filename' 2>/dev/null | grep -c .)" || listed=0
+  [ -n "$count" ] && [ "$count" -gt 0 ] && [ "$listed" = "$count" ] || { why="PR #$pr file list incomplete ($listed of ${count:-?}); auto merge refused"; return 1; }
+  if grep -q '^\.github/' <<<"$files"; then
+    why="PR changes .github/ (auto merge refused; merge it yourself)"; return 1
   fi
   gh pr checks "$pr" -R "$REPO_SLUG" --watch --interval 30 >/dev/null 2>&1 || true
   # gh --jq has no --argjson, so pipe the JSON to jq.

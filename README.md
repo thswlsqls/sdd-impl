@@ -66,7 +66,7 @@ claude plugin install sdd-impl@sdd-impl
 - 머지: `queue.merge=manual`(기본)은 사람이 머지할 때까지 기다립니다. `auto`는 필수 검사가 head 커밋에서 모두 통과했을 때만 그 커밋에 고정(`--match-head-commit`)해 머지합니다.
 - 권한 모드: headless 세션은 질문에 답할 수 없습니다. 기본값 `bypassPermissions`와 위 금지 목록 조합으로 시험했습니다. 조직 정책에 맞게 `queue.permission_mode`를 정하세요.
 - **금지 목록은 보안 경계가 아닙니다.** 명령 접두어로 막는 것이라 다른 모양의 명령으로 돌아갈 수 있습니다. 큐를 돌리는 저장소는 기본 브랜치에 서버 쪽 branch protection(직접 push 금지, 필수 검사, 가능하면 리뷰)을 걸고, 세션이 쓰는 토큰은 기본 브랜치에 push하거나 머지할 수 없는 권한으로 두세요.
-- 큐는 머지하거나 기다리기 전에 PR이 이번 run의 것인지 확인합니다. head 브랜치가 run 초안의 브랜치와 같고, base가 기본 브랜치이며, 작성자가 큐를 돌리는 `gh` 로그인이어야 합니다. `auto`는 같은 이름의 검사가 모두 통과해야 머지하고, `.github/workflows`를 바꾼 PR은 자동 머지하지 않습니다.
+- 큐는 머지하거나 기다리기 전에 PR이 이번 run의 것인지 확인합니다. head 브랜치가 run 초안의 브랜치와 같고, base가 기본 브랜치이며, 작성자가 큐를 돌리는 `gh` 로그인이어야 합니다. `auto`는 같은 이름의 검사가 모두 통과해야 머지하고, `.github/` 아래를 바꾼 PR(이름 바꾸기 포함)이나 파일 목록을 끝까지 읽지 못한 PR은 자동 머지하지 않습니다.
 - 구독만 쓰려면 `queue.subscription_only=true`로 둡니다. API 키 환경 변수를 지우고 시작합니다.
 - 멈추면 `summary.log` 마지막 줄에 이유가 있습니다. 고친 뒤 그 task 번호부터 다시 실행합니다. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, `SDD_IMPL_RESUME_PR`로 이어서 할 수 있습니다(`sdd-impl-queue` 머리 주석 참고).
 
