@@ -1,1 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="151" height="40" fill="#f0f6fc" viewBox="0 0 151 40"><rect width="8" height="32" x="0" y="4" rx="1.5"/><rect width="8" height="8" x="13" y="4" rx="1.5"/><rect width="8" height="8" x="13" y="16" rx="1.5"/><rect width="8" height="8" x="13" y="28" rx="1.5"/><circle cx="99" cy="6.8" r="2.8"/><path fill="none" stroke="#f0f6fc" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" d="M44 16.5A3.5 3.5 0 1 0 40.5 20A3.5 3.5 0 1 1 37 23.5M49 20a7 7 0 1 0 14 0 7 7 0 1 0-14 0M63 6v21M68 20a7 7 0 1 0 14 0 7 7 0 1 0-14 0M82 6v21M87 21h7M99 13v14M104 13v14m0-9a5 5 0 0 1 10 0v9m0-9a5 5 0 0 1 10 0v9M129 13v21.5M129 20a7 7 0 1 0 14 0 7 7 0 1 0-14 0M148 6v21"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="162" height="40" viewBox="0 0 162 40">
+<title>sdd-impl</title>
+<path fill="#f0f6fc" d="M1.5 4H16.5L22 9.5V10.5A1.5 1.5 0 0 1 20.5 12H1.5A1.5 1.5 0 0 1 0 10.5V5.5A1.5 1.5 0 0 1 1.5 4Z"/>
+<path fill="#f0f6fc" d="M17.5 3.2V8.8H23.1Z" opacity=".55" transform="translate(0.8 -0.8)"/>
+<rect width="22" height="8" x="5" y="16" fill="#f0f6fc" rx="1.5"/>
+<rect width="22" height="8" x="10" y="28" fill="#a371f7" rx="1.5"/>
+<circle cx="110" cy="6.8" r="2.6" fill="#a371f7"/>
+<path fill="none" stroke="#f0f6fc" stroke-linecap="butt" stroke-linejoin="miter" stroke-width="3.6" d="M55 16.5A3.5 3.5 0 1 0 51.5 20A3.5 3.5 0 1 1 48 23.5M60 20a7 7 0 1 0 14 0 7 7 0 1 0 -14 0M74 6v21M79 20a7 7 0 1 0 14 0 7 7 0 1 0 -14 0M93 6v21M98 21h7M110 13v14M115 13v14m0 -9a5 5 0 0 1 10 0v9m0 -9a5 5 0 0 1 10 0v9M140 13v21.5M140 20a7 7 0 1 0 14 0 7 7 0 1 0 -14 0M159 6v21"/>
+</svg>
