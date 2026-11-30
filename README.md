@@ -204,7 +204,7 @@ plugins/sdd-impl/
 ## Status and limitations
 
 - v0.1. Tested: plugin and marketplace validation, install from GitHub, headless skill loading, and a queue run on a scratch repository through impl (push, drafts) and validate (gates). The merge gate is unit-tested with stubbed `gh` responses.
-- Not yet run end to end against a real GitHub repository through PR creation and merge.
+- Run end to end on a real GitHub repository ([thswlsqls/sdd-impl-e2e](https://github.com/thswlsqls/sdd-impl-e2e), 2026-11-30) with the installed plugin: 2 queued tasks, the second depending on the first. Validate opened each issue and PR, and the queue merged both on a green required check, pinned to the checked commit. About 6 minutes and $2.3 in Claude usage for 4 sessions.
 - `sdd-impl-queue` is a bash script tested on macOS. It uses only portable tools (`perl -pi` instead of `sed -i`), but Linux has not been tried.
 - One slice at a time per task: a slice starts only after the previous one is merged.
 

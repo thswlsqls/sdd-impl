@@ -204,7 +204,7 @@ plugins/sdd-impl/
 ## 现状与限制
 
 - v0.1。已测试：插件和 marketplace 校验、从 GitHub 安装、headless 下加载技能，以及在临时仓库中运行队列，经过 impl（push、草稿）和 validate（关卡）。合并关口用模拟的 `gh` 响应做了单元测试。
-- 尚未在真实 GitHub 仓库上端到端跑通从创建 PR 到合并的全过程。
+- 已用安装好的插件在真实 GitHub 仓库（[thswlsqls/sdd-impl-e2e](https://github.com/thswlsqls/sdd-impl-e2e)，2026-11-30）上端到端跑通：队列中有 2 个任务，第二个依赖第一个。验证会话分别创建了 issue 和 PR，队列在必需检查通过后固定在已检查的提交上把两者都合并了。4 个会话约用时 6 分钟，Claude 用量约 $2.3。
 - `sdd-impl-queue` 是在 macOS 上测试的 bash 脚本。它只使用可移植的工具（用 `perl -pi` 代替 `sed -i`），但尚未在 Linux 上试过。
 - 每个任务一次只处理一个切片：前一个切片合并后才开始下一个。
 

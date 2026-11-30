@@ -204,7 +204,7 @@ plugins/sdd-impl/
 ## 현재 상태와 한계
 
 - v0.1입니다. 시험한 것: 플러그인과 marketplace 검증, GitHub에서 설치, headless에서 스킬 로드, 임시 저장소에서 impl(push, 초안)과 validate(게이트)까지 큐 실행. 머지 관문은 `gh` 응답을 흉내 낸 단위 시험으로 확인했습니다.
-- 실제 GitHub 저장소에서 PR 생성과 머지까지 끝에서 끝으로 돌려 보지는 않았습니다.
+- 실제 GitHub 저장소([thswlsqls/sdd-impl-e2e](https://github.com/thswlsqls/sdd-impl-e2e), 2026-11-30)에서 설치한 플러그인으로 끝까지 돌렸습니다. 둘째가 첫째에 기대는 task 2개를 큐에 넣었고, 검증 세션이 각각 이슈와 PR을 열었으며, 큐가 필수 검사 통과를 확인한 커밋에 고정해 둘 다 머지했습니다. 세션 4개에 약 6분, Claude 사용량 약 $2.3이 들었습니다.
 - `sdd-impl-queue`는 macOS에서 시험한 bash 스크립트입니다. 이식 가능한 도구만 쓰지만(`sed -i` 대신 `perl -pi`) Linux에서는 돌려 보지 않았습니다.
 - task 하나에서 조각은 한 번에 하나씩입니다. 앞 조각이 머지된 뒤에야 다음 조각을 시작합니다.
 
