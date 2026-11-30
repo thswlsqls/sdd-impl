@@ -10,18 +10,22 @@
 </p>
 
 <p align="center">
-  Spec-driven implementation pipeline for Claude Code
+  A thin layer that gets the most out of Claude Code
 </p>
+
+> [!NOTE]
+> **First principle: get the most out of the model provider's coding-agent harness, and gain from every upgrade to it.**
+> sdd-impl does none of the agent's work. Reading, design, coding, and testing stay in Claude Code's own main loop, with no role subagents and no pinned model or effort. The plugin only shapes what the agent is given and when, so each model and harness release carries straight through.
 
 A Claude Code plugin that turns written specs into merged pull requests. You write a task/prompt spec pair. One session reads the code, plans, cuts the work into PR slices a reviewer can read at once, and implements one slice in a git worktree. A second session, with a fresh context, re-checks the slice against the plan, the diff, and a cache-free rebuild before it opens the issue and PR. A queue runs tasks back to back, unattended.
 
-The harness is thin on purpose. Reading, design, coding, and testing are done by the Claude Code main loop itself, with no role subagents. The plugin adds only three things, so model and harness upgrades carry straight through:
+What the plugin adds around the harness, in order of priority:
 
-1. **Intent**: the task/prompt pair carries the goal, acceptance criteria, what to read first, open questions with recommended answers, and decisions already made.
-2. **Slicing**: PR boundaries are drawn after reading the code, by a review budget (`review_budget`). One slice = one branch = one worktree = one PR.
-3. **Separate sessions and a queue**: the implementation and validation sessions don't share context. Only the validation session may open issues and PRs. The queue moves on by the last line of each session (`AUTO_RESULT`).
+1. **Unattended queue**: tasks run back to back without a person. Each session ends with one result line (`AUTO_RESULT`), and the queue moves on from it: next slice, next task, or stop with the reason.
+2. **Slicing for right-sized context**: PR boundaries are drawn after reading the code, by a review budget (`review_budget`), so each session works on one slice with the context that slice needs. One slice = one branch = one worktree = one PR.
+3. **Fresh-session re-check**: the validation session does not share context with the implementer, so it doesn't inherit its confidence. Only it may open issues and PRs.
 
-Model and effort are not pinned. Leave them empty and every session uses your normal Claude Code settings.
+The task/prompt pair carries the intent into all three: the goal, acceptance criteria, what to read first, open questions with recommended answers, and decisions already made.
 
 ## How it works
 
