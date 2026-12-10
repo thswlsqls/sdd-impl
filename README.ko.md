@@ -120,6 +120,7 @@ sequenceDiagram
 - 세션마다 [unattended-rules.md](plugins/sdd-impl/config/unattended-rules.md)를 `--append-system-prompt`로 붙입니다. 스킬이 사람에게 묻는 자리는 모두 "추천안 채택" 아니면 "정지"로 바뀝니다.
 - 금지 도구: `gh pr merge`, force push(검증 세션의 `--force-with-lease=<branch>:<sha>` 한 형태만 허용), 기본 브랜치 push, 깨우기와 Monitor. 구현 세션은 추가로 `gh issue/pr create`와 `git add -A`·`.`도 막힙니다.
 - 머지할 때마다 큐가 그 조각의 worktree, 로컬 브랜치, 원격 브랜치를 지웁니다(`queue.cleanup_merged`, 기본 켬). 각각이 머지된 PR의 마지막 커밋에 그대로 있고 worktree에 저장 안 한 변경이 없을 때만 지우고, 아니면 남겨 두고 이유를 로그에 적습니다. 정리가 실패해도 큐는 멈추지 않습니다.
+- 세션은 자동 메모리 없이 돕니다(`queue.auto_memory`, 기본 끔). 지난 MEMORY.md 상태 줄이 gh나 plan의 조각 표와 어긋나 판단을 흐리지 않게 하려는 것입니다.
 - 머지로 끝나지 않으면 큐는 멈춥니다. 이유는 `summary.log` 마지막 줄에 있습니다. 고친 뒤 그 task 번호부터 다시 실행합니다. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, `SDD_IMPL_RESUME_PR`로 멈춘 task를 이어서 할 수 있습니다(`sdd-impl-queue` 머리 주석 참고).
 
 ### 머지 관문

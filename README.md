@@ -120,6 +120,7 @@ sequenceDiagram
 - Each session gets [unattended-rules.md](plugins/sdd-impl/config/unattended-rules.md) through `--append-system-prompt`. Every point where a skill would ask becomes "adopt the recommendation" or "stop".
 - Blocked tools: `gh pr merge`, force push (except validate's `--force-with-lease=<branch>:<sha>`), pushes to the default branch, wakeups and monitors. The implementation session also cannot run `gh issue/pr create` or `git add -A`/`.`.
 - After each merge the queue removes the slice's worktree, local branch, and remote branch (`queue.cleanup_merged`, on by default). It removes each only when it is still at the merged PR head and the worktree has no uncommitted changes; otherwise it keeps it and logs why. A failed cleanup never stops the queue.
+- Sessions run without auto memory (`queue.auto_memory`, off by default), so stale MEMORY.md status lines cannot contradict gh and the plan's slice table.
 - Anything that does not end in a merge stops the queue. The reason is the last line of `summary.log`. Fix it and run again from that task number. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, and `SDD_IMPL_RESUME_PR` resume a stopped task (see the header of `sdd-impl-queue`).
 
 ### Merge gate

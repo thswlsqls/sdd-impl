@@ -134,6 +134,8 @@
     "max_slices": 8,
     "subscription_only": false,
     "$subscription_only": "true = unset API-key variables before starting so headless runs never bill an API key.",
+    "auto_memory": false,
+    "$auto_memory": "false = headless sessions do not load auto memory (MEMORY.md), so stale status lines cannot contradict gh and the plan.",
     "require_docker": false
   },
 
