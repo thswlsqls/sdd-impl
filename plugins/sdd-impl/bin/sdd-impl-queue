@@ -52,6 +52,8 @@ stop() { say "STOP task-$1: $2"; say "log: $LOG"; exit 3; }
 if [ "$(cfg .queue.subscription_only)" = true ]; then
   unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
 fi
+# No auto memory unless queue.auto_memory=true: stale MEMORY.md status lines can contradict gh and the plan's slice table.
+[ "$(cfg .queue.auto_memory)" = true ] || export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
 LIMIT_RE="hit your (session|weekly|usage)? ?limit|usage limit reached|Claude usage limit"
 
 CLAUDE=(claude -p --permission-mode "$PERM" --append-system-prompt "$(cat "$RULES")")

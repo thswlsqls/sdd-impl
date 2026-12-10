@@ -120,6 +120,7 @@ sequenceDiagram
 - 每个会话都通过 `--append-system-prompt` 附加 [unattended-rules.md](plugins/sdd-impl/config/unattended-rules.md)。技能中需要询问人的地方，一律变成"采用推荐答案"或"停止"。
 - 禁用的工具：`gh pr merge`、force push（只允许验证会话的 `--force-with-lease=<branch>:<sha>` 这一种形式）、push 到默认分支、唤醒和 Monitor。实现会话还禁止 `gh issue/pr create` 和 `git add -A`/`.`。
 - 每次合并后，队列会删除该切片的 worktree、本地分支和远程分支（`queue.cleanup_merged`，默认开启）。只有当它们仍停在已合并 PR 的最后一个提交上、且 worktree 没有未提交的改动时才删除，否则保留并在日志中写明原因。清理失败不会让队列停止。
+- 会话不加载自动记忆（`queue.auto_memory`，默认关闭），以免 MEMORY.md 中过时的进度记录与 gh 和 plan 的切片表相矛盾。
 - 任何没有以合并结束的情况都会让队列停止。原因写在 `summary.log` 的最后一行。修复后从该任务编号重新运行。`SDD_IMPL_IMPL_NOTE`、`SDD_IMPL_RESUME_RUN`、`SDD_IMPL_RESUME_PR` 可以接着运行已停止的任务（见 `sdd-impl-queue` 文件头注释）。
 
 ### 合并关口
