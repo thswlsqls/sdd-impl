@@ -87,7 +87,7 @@ flowchart TD
   B5 --> D{Verdict}
   D -->|VALID| C["C. Rebase if stale<br/>open issue + PR"]
   D -->|INVALID| X["Report the defect<br/>branch and drafts untouched"]
-  D -->|uncertain| H["Ask a person<br/>the queue stops"]
+  D -->|uncertain| H["Ask a person<br/>the task stops"]
 ```
 
 Port in use, Docker or a tool missing, or a timeout is the environment, not a defect: the verdict is uncertain, never a pass.
@@ -121,7 +121,7 @@ sequenceDiagram
 - Blocked tools: `gh pr merge`, force push (except validate's `--force-with-lease=<branch>:<sha>`), pushes to the default branch, wakeups and monitors. The implementation session also cannot run `gh issue/pr create` or `git add -A`/`.`.
 - After each merge the queue removes the slice's worktree, local branch, and remote branch (`queue.cleanup_merged`, on by default). It removes each only when it is still at the merged PR head and the worktree has no uncommitted changes; otherwise it keeps it and logs why. A failed cleanup never stops the queue.
 - Sessions run without auto memory (`queue.auto_memory`, off by default), so stale MEMORY.md status lines cannot contradict gh and the plan's slice table.
-- Anything that does not end in a merge stops the queue. The reason is the last line of `summary.log`. Fix it and run again from that task number. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, and `SDD_IMPL_RESUME_PR` resume a stopped task (see the header of `sdd-impl-queue`).
+- Anything that does not end in a merge stops that task, and the queue goes on with the next one. A task that depends on a stopped one stops itself. The queue ends on a usage limit, an environment problem, or two task stops in a row. `summary.log` gives each reason and ends with the tasks that stopped or did not run. Fix the cause and run those tasks again. `SDD_IMPL_IMPL_NOTE`, `SDD_IMPL_RESUME_RUN`, and `SDD_IMPL_RESUME_PR` resume a stopped task (see the header of `sdd-impl-queue`).
 
 ### Merge gate
 
@@ -130,7 +130,7 @@ The PR number comes from model output, so the queue checks it against GitHub bef
 ```mermaid
 flowchart TD
   S["AUTO_RESULT: ok pr=N head=SHA"] --> O{"This run's PR?<br/>head branch = draft branch<br/>base = default branch<br/>author = gh login"}
-  O -- no --> STOP(["Stop the queue"])
+  O -- no --> STOP(["Stop the task"])
   O -- yes --> M{"queue.merge"}
   M -- manual --> W["Wait until a person merges"]
   M -- auto --> F{"Full file list read?<br/>no sensitive path?<br/>head = the commit validate checked?"}

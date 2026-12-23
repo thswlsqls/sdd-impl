@@ -35,7 +35,8 @@ The script prints its log folder first (`.sdd-impl/output/_queue/<timestamp>/`, 
 Report that folder and how to stop the queue (kill the script's process; running sessions end with it).
 
 ## When it ends
-Read the last lines of `summary.log`. On `STOP`, quote the reason and say what the user can do:
+Read `summary.log`. A stopped task does not end the queue: the next tasks still run, unless there was a usage limit, an environment problem, or two stops in a row. The last lines list the tasks that `stopped` and were `not run`.
+For each `STOP`, quote the reason and say what the user can do:
 - a session asked a question or a gate failed → answer it in the task/prompt files, then re-run from that task number;
 - validate INVALID → `SDD_IMPL_IMPL_NOTE="<evidence>" sdd-impl-queue <same task>` passes the evidence to the next implementation session;
 - environment (Docker, ports, timeouts) → fix and re-run; `SDD_IMPL_RESUME_RUN=<run dir>` restarts from validate without re-implementing.
