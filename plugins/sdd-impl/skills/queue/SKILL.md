@@ -16,7 +16,7 @@ Each session gets this plugin's skills plus the unattended rules in `${CLAUDE_PL
 1. `ROOT` = `git rev-parse --show-toplevel`. Config `ROOT/.sdd-impl/config.json` must exist (else point to `/sdd-impl:init`).
 2. Each task number needs a prompt file with a `/sdd-impl:impl task=` run line (from `/sdd-impl:spec`). List any that are missing and stop.
 3. Show the user what will happen, from the config `queue` block:
-   - merge mode (`manual` waits for a person to merge each PR; `auto` merges on green required checks, pinned to the checked head commit),
+   - merge mode (`manual` waits for a person to merge each PR; `auto` merges on green required checks, pinned to the commit validate checked; it needs `queue.required_checks`, and leaves PRs that touch `.github/` or `sensitive_areas` to a person),
    - permission mode for headless sessions and that the queue blocks merge, force push, default-branch push, and wakeup/monitor tools,
    - model/effort (empty = the user's normal Claude Code settings),
    - cleanup (`queue.cleanup_merged`, default true): after each merge the slice's worktree, local branch, and remote branch are removed when they are still at the merged head,

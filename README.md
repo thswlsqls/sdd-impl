@@ -107,7 +107,7 @@ sequenceDiagram
   I-->>Q: AUTO_RESULT: ok run={dir} slices_left={n}
   Q->>V: claude -p "/sdd-impl:validate {dir}"
   V->>G: open issue + PR
-  V-->>Q: AUTO_RESULT: ok pr={number}
+  V-->>Q: AUTO_RESULT: ok pr={number} head={sha}
   Q->>G: is this the run's PR? (head branch, base, author)
   alt queue.merge = auto
     Q->>G: wait for checks, merge pinned to the checked head
@@ -129,11 +129,11 @@ The PR number comes from model output, so the queue checks it against GitHub bef
 
 ```mermaid
 flowchart TD
-  S["AUTO_RESULT: ok pr=N"] --> O{"This run's PR?<br/>head branch = draft branch<br/>base = default branch<br/>author = gh login"}
+  S["AUTO_RESULT: ok pr=N head=SHA"] --> O{"This run's PR?<br/>head branch = draft branch<br/>base = default branch<br/>author = gh login"}
   O -- no --> STOP(["Stop the queue"])
   O -- yes --> M{"queue.merge"}
   M -- manual --> W["Wait until a person merges"]
-  M -- auto --> F{"Full file list read?<br/>nothing under .github/?<br/>head unchanged?"}
+  M -- auto --> F{"Full file list read?<br/>no sensitive path?<br/>head = the commit validate checked?"}
   F -- no --> STOP
   F -- yes --> C{"Checks on the pinned head<br/>every required name SUCCESS"}
   C -- no --> STOP
