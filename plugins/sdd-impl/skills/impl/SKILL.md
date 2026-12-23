@@ -55,7 +55,7 @@ Walk the slice table from the top. For slices with a PR number, refresh state wi
 - First unfinished slice is `pushed` (drafts only) → point to `/sdd-impl:validate` and end.
 - Otherwise do that slice. From the second slice on, read what earlier slices actually put on the default branch (names, signatures). If it differs from the plan, note it in PLAN and follow the code. If acceptance criteria must change, ask.
 - If the slice's branch or worktree exists, continue in it. If it belongs to other work, ask for another slug.
-- If the user passed validate's INVALID evidence, this run fixes that evidence on the same slice.
+- If this run was given validate's INVALID evidence (by the user or the queue), it fixes that evidence on the same slice, even when the slice is already `pushed`.
 
 ## 4. Implement
 1. `git -C <ROOT> fetch origin`, then `git -C <ROOT> worktree add <wt> -b <branch> origin/<default_branch>`. On failure, delete nothing and report.

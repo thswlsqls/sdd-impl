@@ -37,5 +37,5 @@ Report that folder and how to stop the queue (kill the script's process; running
 ## When it ends
 Read the last lines of `summary.log`. On `STOP`, quote the reason and say what the user can do:
 - a session asked a question or a gate failed → answer it in the task/prompt files, then re-run from that task number;
-- validate INVALID → `SDD_IMPL_IMPL_NOTE="<evidence>" sdd-impl-queue <same task>` passes the evidence to the next implementation session;
+- validate INVALID twice on one slice (the queue already reran impl once with the evidence) → read the validate log, then `SDD_IMPL_IMPL_NOTE="<evidence>" sdd-impl-queue <same task>` passes the evidence to the next implementation session;
 - environment (Docker, ports, timeouts) → fix and re-run; `SDD_IMPL_RESUME_RUN=<run dir>` restarts from validate without re-implementing.

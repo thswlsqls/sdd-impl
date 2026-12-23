@@ -18,6 +18,8 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 ## Validate-and-submit session (/sdd-impl:validate)
 - Run e2e or screen checks the same way as the implementation session (/sdd-impl:verify on an isolated stack).
 - If every gate passes, submit without asking. INVALID or uncertain: don't submit.
+- INVALID (a defect proven by evidence): the last line must be exactly `AUTO_RESULT: invalid reason=<the defect, with file:line, on one line>`. The queue gives it to one more implementation session.
+  Uncertain, environment trouble, or a rebase conflict is not INVALID: use the stop line below.
 - After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number>`
 
 ## Both
