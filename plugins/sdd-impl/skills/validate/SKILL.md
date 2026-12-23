@@ -47,6 +47,8 @@ Arguments: $ARGUMENTS
    Pass the branch explicitly: this session runs in the main checkout, so a bare `/code-review` compares the default branch with itself and sees an empty diff. If the review reports an empty diff anyway, it reviewed the wrong target — run it again before trusting "no findings".
    Level: all changed paths match `review.level_low_paths` → low; any matches `review.level_high_paths` → high; else `review.level_default`.
    Confirm each finding in code yourself. A confirmed behavior bug → INVALID (with file:line). Style or cleanup suggestions → report only.
+   A confirmed behavior problem you let pass because the task or plan allows it or leaves it out of scope → still VALID, but add it to the PR body under "Known limits": what goes wrong and when, with file:line.
+   Most serious first, at most 5. The session report is not read in unattended runs; the PR body is what the reviewer sees. Over `doc_limits` → shorten other sections first.
    If `review.secrets_scan` is non-empty, run it with `{base}` = `origin/<default_branch>`. Any finding → uncertain (unattended runs stop; a person decides).
 
 Verdict: all gates pass → VALID → C. Any defect proven by evidence → INVALID → report and end (drafts and branch unchanged). No conclusion → uncertain → ask the user (unattended runs stop).
