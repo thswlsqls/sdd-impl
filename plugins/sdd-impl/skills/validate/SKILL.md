@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 This session is separate from the implementation session for one reason: it must not inherit the implementer's confidence.
 It checks the drafts' claims only against the diff and the build. It writes no new code and makes no new plan.
-It looks only for defects that should block submission (taste and weak suspicion are not failures). It never skips the rebuild.
+It looks only for defects that should block submission (taste and weak suspicion are not failures). It re-runs the build itself instead of trusting the draft's numbers; B-3 names the one exception.
 
 Arguments: $ARGUMENTS
 
@@ -39,7 +39,7 @@ Arguments: $ARGUMENTS
    In `<wt>/<build.workdir>` run `build.proof_test` per module (keep its cache-disabling flags), `build.full_build` when `build.full_build_when` holds, and the `check` of every applicable contract item.
    Every test the PR names must appear in the run's output or reports, and pass. Missing or failing → INVALID (false pass).
    Port in use, lock held, Docker or a tool unavailable, timeout: environment, not a defect. Report uncertain; never dress it up as a pass. Docs-only slices skip this gate and say so.
-   If config `verify.enabled` and a user-visible surface changed, run `/sdd-impl:verify` the same way impl does.
+   If config `verify.enabled` and a user-visible surface changed, run `/sdd-impl:verify`. `FAIL` → INVALID; don't fix it here. `ENV` → write "skipped" and the reason in the PR body's "Manual check".
 4. **Submission format**: issue and PR titles follow `conventions.commit_title` and equal the commit title. The PR body has a `Closes #` placeholder.
    Remove local absolute paths, `.sdd-impl/` paths, and pipeline jargon (AC, plan, slice) from the bodies (outside the helper comment). Over `doc_limits` → remove duplicates first; if only facts remain, keep them and report word counts before/after.
    Fill every `{...}` placeholder except `Closes` with real values (unfillable → INVALID).

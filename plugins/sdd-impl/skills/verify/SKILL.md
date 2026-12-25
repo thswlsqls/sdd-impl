@@ -30,7 +30,7 @@ L=/tmp/sdd-impl-verify.lock; n=0; until mkdir "$L" 2>/dev/null; do n=$((n+1)); [
 - `verify.browser` = `none` → go to 4.
 - Otherwise use the browser tool this session has. Open a fresh tab or space for this check only; never use or close the user's own tabs, profiles, or sign-ins.
 - Open only `verify.base_url` and other localhost addresses. Don't navigate to other sites. Don't read or clear other sites' cookies or storage.
-- Click and type through the chosen flows like a person. Look at the text and state changes, console errors, and 4xx/5xx requests. Also check empty, error, and loading states and keyboard navigation for the changed screens.
+- Click and type through the chosen flows like a person. Look at the text and state changes, console errors, and 4xx/5xx requests. Judge the flows by the acceptance criteria. New console errors or 4xx/5xx responses caused by this change are failures. Check empty, error, or loading states when the change touches them.
 - Keep screenshots in the session scratchpad, never in the repo.
 - No browser tool available → do 4 only.
 
@@ -44,6 +44,6 @@ For endpoint changes without a screen, call the affected endpoints on the runnin
 ## 6. Result
 Exactly one last line:
 - `VERIFY: PASS <flows run, one line>`
-- `VERIFY: FAIL <screen/request and observation, cause file:line>` — fix and run again
+- `VERIFY: FAIL <screen/request and observation, cause file:line>` — impl: fix and run again; validate: change nothing and report INVALID
 - `VERIFY: ENV <signal>` — not a defect; just record that it was skipped
 - `VERIFY: N/A <reason>`

@@ -16,7 +16,7 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 - If §3 finds every slice already merged: `AUTO_RESULT: ok done`
 
 ## Validate-and-submit session (/sdd-impl:validate)
-- Run e2e or screen checks the same way as the implementation session (/sdd-impl:verify on an isolated stack).
+- Run e2e or screen checks with /sdd-impl:verify on an isolated stack. `FAIL` is INVALID: don't fix code in this session. `ENV` is recorded in the PR body as skipped.
 - If every gate passes, submit without asking. INVALID or uncertain: don't submit.
 - After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number>`
 
