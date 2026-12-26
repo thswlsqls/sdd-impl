@@ -53,6 +53,9 @@ SENSITIVE="$(jq -r '.sensitive_areas // [] | .[]' "$CONFIG")"
 LOG="$OUT/_queue/$(date +%Y%m%d%H%M%S)"; mkdir -p "$LOG"
 echo "log: $LOG"
 say()  { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG/summary.log"; }
+# Sessions append problems that did not stop them with sdd-impl-report; the queue only counts them.
+export SDD_IMPL_REPORTS="$LOG/reports.tsv"
+say_reports() { if [ -s "$SDD_IMPL_REPORTS" ]; then say "reports: $(grep -c '' "$SDD_IMPL_REPORTS") ($SDD_IMPL_REPORTS)"; else say "reports: 0"; fi; }
 # stop ends the queue. stop_task gives up on one task; the caller then moves on with `continue 2`.
 stop() { say "STOP task-$1: $2"; finish "$1"; }
 STOPPED=""; IN_A_ROW=0; REST=""
@@ -65,7 +68,7 @@ stop_task() {
 # finish [<task that ended the queue>]: say what is left, exit 3
 finish() {
   local last="${1:-}"; say "stopped: ${STOPPED:+$STOPPED }${last//-/+}"; [ -z "$REST" ] || say "not run: $REST"
-  say "log: $LOG"; exit 3
+  say_reports; say "log: $LOG"; exit 3
 }
 
 # Subscription-only runs: -p uses an API key when one is in the environment, so clear them first.
@@ -294,9 +297,9 @@ for t in "$@"; do
   nums=(); mods=""; typ=""
   for x in ${t//+/ }; do
     n1="$(printf '%02d' "$((10#$x))")"; nums+=("$n1")
-    f="$(ls ${PROMPT_GLOB//\{NN\}/$n1} 2>/dev/null | head -1)"
+    f="$(ls ${PROMPT_GLOB//\{NN\}/$n1} 2>/dev/null | head -1 || true)"   # || true: no match must reach the stop below
     [ -n "$f" ] || stop "$n1" "no prompt file (${PROMPT_GLOB//\{NN\}/$n1}). Write it with /sdd-impl:spec"
-    a="$(grep -o '/sdd-impl:impl task=[^`]*' "$f" | head -1 | sed 's#^/sdd-impl:impl ##')"
+    a="$(grep -o '/sdd-impl:impl task=[^`]*' "$f" | head -1 | sed 's#^/sdd-impl:impl ##' || true)"
     [ -n "$a" ] || stop "$n1" "prompt has no '/sdd-impl:impl task=' run line: $f"
     mods="$mods,$(argval "$a" modules)"; [ -n "$typ" ] || typ="$(argval "$a" type)"
   done
@@ -348,4 +351,5 @@ for t in "$@"; do
   done
 done
 [ -z "$STOPPED" ] || finish
+say_reports
 say "done: $ALL"

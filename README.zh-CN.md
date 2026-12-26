@@ -121,7 +121,7 @@ sequenceDiagram
 - 禁用的工具：`gh pr merge`、force push（只允许验证会话的 `--force-with-lease=<branch>:<sha>` 这一种形式）、push 到默认分支、唤醒和 Monitor。实现会话还禁止 `gh issue/pr create` 和 `git add -A`/`.`。
 - 每次合并后，队列会删除该切片的 worktree、本地分支和远程分支（`queue.cleanup_merged`，默认开启）。只有当它们仍停在已合并 PR 的最后一个提交上、且 worktree 没有未提交的改动时才删除，否则保留并在日志中写明原因。清理失败不会让队列停止。
 - 会话不加载自动记忆（`queue.auto_memory`，默认关闭），以免 MEMORY.md 中过时的进度记录与 gh 和 plan 的切片表相矛盾。
-- 任何没有以合并结束的情况都会停止该任务，队列继续运行下一个任务。依赖已停止任务的任务会自行停止。遇到用量上限、环境问题或连续两个任务停止时，队列结束。`summary.log` 记录每个原因，并在末尾列出已停止和未运行的任务。修复原因后重新运行这些任务。`SDD_IMPL_IMPL_NOTE`、`SDD_IMPL_RESUME_RUN`、`SDD_IMPL_RESUME_PR` 可以接着运行已停止的任务（见 `sdd-impl-queue` 文件头注释）。
+- 任何没有以合并结束的情况都会停止该任务，队列继续运行下一个任务。依赖已停止任务的任务会自行停止。遇到用量上限、环境问题或连续两个任务停止时，队列结束。`summary.log` 记录每个原因，并在末尾列出已停止和未运行的任务，以及会话报告的、未导致停止的问题数量（内容见同一文件夹中的 `reports.tsv`）。修复原因后重新运行这些任务。`SDD_IMPL_IMPL_NOTE`、`SDD_IMPL_RESUME_RUN`、`SDD_IMPL_RESUME_PR` 可以接着运行已停止的任务（见 `sdd-impl-queue` 文件头注释）。
 
 ### 合并关口
 
@@ -204,6 +204,7 @@ plugins/sdd-impl/
 ├── skills/spec/templates/          # task.md、prompt.md
 ├── bin/sdd-impl-queue              # 插件启用时位于 Bash 工具的 PATH 中
 ├── bin/sdd-impl-size
+├── bin/sdd-impl-report             # 会话用它报告未导致停止的问题
 └── config/{config.example.json,unattended-rules.md}
 ```
 

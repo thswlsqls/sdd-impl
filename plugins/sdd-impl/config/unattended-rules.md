@@ -25,5 +25,7 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 - When stopping, the last line must be exactly: `AUTO_RESULT: stop reason=<one-line reason>`. The queue then goes on with the next task, so start the reason with
   - `env: ` when the cause is the environment and would hit every task (Docker, a tool, port, disk, network, login): the queue ends;
   - `depends: ` when this task needs a task that is not merged: name that task.
+- The stop rules come first; a report never replaces a stop. If something looks broken but no stop rule applies (a missing file, a tool that fails without an error, a credential that does not work),
+  describe it in one line on the standard input of `sdd-impl-report`, using a quoted heredoc (`<<'EOF'`), and go on. Never include secret values or file contents.
 - Never merge a PR, push to the default branch, or force push (except validate C-0's `--force-with-lease=<branch>:<sha>` form).
 - Before the last line, finish or stop the background commands you started. If another turn opens after it, end that turn with an up-to-date `AUTO_RESULT` line too.
