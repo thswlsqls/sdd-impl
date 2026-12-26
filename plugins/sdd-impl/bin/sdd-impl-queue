@@ -16,6 +16,7 @@
 #   SDD_IMPL_VALIDATE_NOTE="<text>" passed to the first validate session (e.g. a person's call on a scan finding)
 #   SDD_IMPL_RESUME_RUN=<run dir>   skip the first impl and validate that run (after an environment stop)
 #   SDD_IMPL_RESUME_PR=<number>     with RESUME_RUN: skip validate too and wait for that PR
+#   These four apply to the first task only; what it does not use is dropped, not passed to the next task.
 # Session settings come from the config "queue" block; empty model/effort means your normal Claude Code settings.
 set -euo pipefail
 
@@ -280,9 +281,15 @@ ME="$(gh api user -q .login 2>/dev/null)" || { echo "gh is not logged in (gh aut
 if [ "$(cfg .queue.require_docker)" = true ]; then docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }; fi
 say "start: $* (repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
 
-ALL="$*"
+ALL="$*"; FIRST=1
 for t in "$@"; do
   shift; REST="$*"
+  # A person wrote these for the first task. If it ended before using one, the next task must not get it.
+  if [ "$FIRST" = 1 ]; then FIRST=0; else
+    for v in SDD_IMPL_IMPL_NOTE SDD_IMPL_VALIDATE_NOTE SDD_IMPL_RESUME_RUN SDD_IMPL_RESUME_PR; do
+      [ -z "${!v:-}" ] || { say "$v was not used by the first task, dropped"; unset "$v"; }
+    done
+  fi
   # "10+11" -> task=10+11, modules = union of each prompt's modules, type = first prompt's type
   nums=(); mods=""; typ=""
   for x in ${t//+/ }; do
