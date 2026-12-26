@@ -79,7 +79,8 @@ if [ "$(cfg .queue.subscription_only)" = true ]; then
 fi
 # No auto memory unless queue.auto_memory=true: stale MEMORY.md status lines can contradict gh and the plan's slice table.
 [ "$(cfg .queue.auto_memory)" = true ] || export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
-LIMIT_RE="hit your (session|weekly|usage)? ?limit|usage limit reached|Claude usage limit"
+# Messages from https://code.claude.com/docs/en/errors: session, weekly, per-model, and spend limits, shared budgets, credits.
+LIMIT_RE="hit your .{0,40}(limit|budget)|(usage|spend) limit reached|Claude usage limit|credit balance is too low"
 
 CLAUDE=(claude -p --permission-mode "$PERM" --append-system-prompt "$(cat "$RULES")")
 [ -n "${SDD_IMPL_PLUGIN_DIR:-}" ] && CLAUDE+=(--plugin-dir "$SDD_IMPL_PLUGIN_DIR")
@@ -92,8 +93,10 @@ DENY_COMMON=("Bash(gh pr merge *)" "Bash(git push --force *)" "Bash(git push -f 
   "Bash(git -C * push --force *)" "Bash(git -C * push --force)" "Bash(git -C * push -f *)"
   "ScheduleWakeup" "CronCreate" "Monitor")
 DEFAULT_BRANCH="$(cfg .project.default_branch)"; DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
-DENY_COMMON+=("Bash(git push origin $DEFAULT_BRANCH*)" "Bash(git push origin HEAD:$DEFAULT_BRANCH*)"
-  "Bash(git -C * push origin $DEFAULT_BRANCH*)" "Bash(git -C * push origin HEAD:$DEFAULT_BRANCH*)")
+# A rule matches the text before its first * as written, so each form of the command needs its own rule. Skills push with -u.
+for g in "git push" "git -C * push"; do for u in "" " -u" " --set-upstream"; do
+  DENY_COMMON+=("Bash($g$u origin $DEFAULT_BRANCH*)" "Bash($g$u origin HEAD:$DEFAULT_BRANCH*)")
+done; done
 # The implementation session never opens issues/PRs and never stages everything.
 DENY_IMPL=("${DENY_COMMON[@]}" "Bash(gh issue create *)" "Bash(gh pr create *)" "Bash(git -C * add -A*)" "Bash(git -C * add .)")
 
@@ -115,27 +118,48 @@ limits() {
 # clock <epoch>: BSD date, then GNU date
 clock() { date -r "$1" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date -d "@$1" '+%Y-%m-%d %H:%M:%S %Z'; }
 
+# end_group <pid>: TERM the session's process group, then KILL what is left of it after 10 s
+end_group() {
+  local k; kill -TERM -- -"$1" 2>/dev/null || return 0
+  for k in 1 2 3 4 5 6 7 8 9 10; do sleep 1; kill -0 -- -"$1" 2>/dev/null || return 0; done
+  kill -KILL -- -"$1" 2>/dev/null || true
+}
+# session <log> <impl|validate> <prompt>  -> r = the result line from run().
+# bash holds a trap back until a foreground command ends, so run() goes to the background and this waits for it:
+# stopping the queue then stops the session at once. Otherwise it would go on and could still push or open a PR.
+session() {
+  local job
+  (set +e; run "$@") >"$LOG/.result" & job=$!   # set +e: one failed read in run() must not lose the result
+  trap 'kill -TERM '"$job"' 2>/dev/null; wait '"$job"' 2>/dev/null || true; rm -f "$LOG/.result"; say "stopped by a signal during task-$n; its session was ended (log $LOG)"; exit 143' INT TERM HUP
+  wait "$job" || true
+  trap - INT TERM HUP
+  r="$(cat "$LOG/.result")"; rm -f "$LOG/.result"
+}
+
 # run <log> <impl|validate> <prompt>  -> prints the session's last AUTO_RESULT line (or a synthesized one)
 run() {
   local log="$1" kind="$2" prompt="$3" deny pid t0 capped=0
   if [ "$kind" = impl ]; then deny=("${DENY_IMPL[@]}"); else deny=("${DENY_COMMON[@]}"); fi
   t0="$(date +%s)"
   prompt="$prompt"$'\n\n'"$(limits "$kind" "$t0")"
+  # Own process group, so build tools and background shells die with the session.
+  set -m; (cd "$ROOT" && exec "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" & pid=$!; set +m
+  trap 'end_group '"$pid"'; exit 143' TERM
   if [ -n "$WALL_CAP" ]; then
-    # Own process group, so build tools and background shells die with the session.
-    set -m; (cd "$ROOT" && exec "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" & pid=$!; set +m
-    trap 'kill -TERM -- -'"$pid"' 2>/dev/null; exit 130' INT TERM HUP
     while kill -0 "$pid" 2>/dev/null; do
-      if [ $(( $(date +%s) - t0 )) -ge "$WALL_CAP" ]; then capped=1; kill -TERM -- -"$pid" 2>/dev/null; sleep 10; kill -KILL -- -"$pid" 2>/dev/null; break; fi
-      sleep 5
+      if [ $(( $(date +%s) - t0 )) -ge "$WALL_CAP" ]; then capped=1; end_group "$pid"; break; fi
+      sleep 5 & wait $! || true   # a signal interrupts wait, but not a foreground sleep
     done
-    wait "$pid" 2>/dev/null || true; trap - INT TERM HUP
-  else
-    (cd "$ROOT" && "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" || true
   fi
+  wait "$pid" 2>/dev/null || true; trap - TERM
   if jq -e 'type == "object"' "$log.json" >/dev/null 2>&1; then
     { jq -r '.result // ""' "$log.json"; cat "$log.err"; } >"$log"; session_metric "$log.json" "$kind" "$(( $(date +%s) - t0 ))"
-  else cat "$log.json" "$log.err" >"$log"; fi
+  else
+    cat "$log.json" "$log.err" >"$log"
+    # A killed session leaves no result to read numbers from, but the runs that hit the cap are the ones that show if it is too low.
+    [ "$capped" = 0 ] || [ -z "$METRICS" ] || { mkdir -p "$(dirname "$METRICS")"; printf 'kind=session\tat=%s\ttask=%s\tcall=%s\tstage=%s\twall_s=%s\tsubtype=wall_cap\tplugin=%s\teffort=%s\n' \
+      "$(date +%Y-%m-%dT%H:%M)" "${n:-}" "${i:-}" "$kind" "$(( $(date +%s) - t0 ))" "${PLUGIN_VERSION:-unknown}" "${EFFORT:-default}" >>"$METRICS" || true; }
+  fi
   rm -f "$log.err"
   if [ "$capped" = 1 ]; then echo "AUTO_RESULT: stop reason=wall clock cap ${WALL_CAP}s"; return; fi
   if ! grep -q 'AUTO_RESULT: ' "$log" && grep -Eqi "$LIMIT_RE" "$log"; then echo "AUTO_RESULT: limit"; return; fi
@@ -154,7 +178,7 @@ run() {
       "AUTO_RESULT: ok"*) last="AUTO_RESULT: stop reason=result line missing from the last turn (earlier: ${early#AUTO_RESULT: }); check $log.json" ;;
     esac
   fi
-  [ -z "$last" ] || echo "$last"
+  [ -z "$last" ] || sed 's/[`* ]*$//' <<<"$last"   # the rules show the line in backticks; a copied one must not break the match
 }
 # One tab-separated line per session: tokens (sum over models, subagents included), turns, wall time.
 session_metric() {
@@ -165,7 +189,7 @@ session_metric() {
     "kind=session\tat=\($at)\ttask=\($task)\tcall=\($call)\tstage=\($stage)\tmodels=\((.modelUsage // {}) | keys | join(","))\tturns=\(.num_turns // 0)\twall_s=\($wall)\tin=\(sum("inputTokens"))\tout=\(sum("outputTokens"))\tcache_read=\(sum("cacheReadInputTokens"))\tcache_write=\(sum("cacheCreationInputTokens"))\tcost_usd=\(.total_cost_usd // 0 | . * 100 | round / 100)\tsubtype=\(.subtype // "")\tplugin=\($plugin)\teffort=\($effort)"' \
     "$1" >>"$METRICS" 2>/dev/null || true
 }
-limit_stop() { stop "$1" "usage limit reached. Run again from this task once the limit resets"; }
+limit_stop() { stop "$1" "usage limit reached. Run again from this task once the limit resets or credits are added"; }
 
 pr_state() { gh pr view "$pr" -R "$REPO_SLUG" --json state -q .state 2>/dev/null || echo UNKNOWN; }
 # First changed path (stdin) inside .github/ or a sensitive_areas entry. Entries are globs matched on whole path parts at any depth.
@@ -286,6 +310,30 @@ ME="$(gh api user -q .login 2>/dev/null)" || { echo "gh is not logged in (gh aut
 if [ "$(cfg .queue.require_docker)" = true ]; then docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }; fi
 say "start: $* (repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
 
+# resolve <task arg>: "10+11" -> n=10-11, args="task=10+11 modules=<union of each prompt's> type=<first prompt's>"; 1 with $why if a prompt is missing
+resolve() {
+  local x n1 f a nums=() mods="" typ=""; why=""
+  for x in ${1//+/ }; do
+    n1="$(printf '%02d' "$((10#$x))")"; nums+=("$n1")
+    f="$(ls ${PROMPT_GLOB//\{NN\}/$n1} 2>/dev/null | head -1 || true)"   # || true: no match must reach the message below
+    [ -n "$f" ] || { why="${why:+$why; }no prompt file (${PROMPT_GLOB//\{NN\}/$n1}). Write it with /sdd-impl:spec"; continue; }
+    a="$(grep -o '/sdd-impl:impl task=[^`]*' "$f" | head -1 | sed 's#^/sdd-impl:impl ##' || true)"
+    [ -n "$a" ] || { why="${why:+$why; }prompt has no '/sdd-impl:impl task=' run line: $f"; continue; }
+    mods="$mods,$(argval "$a" modules)"; [ -n "$typ" ] || typ="$(argval "$a" type)"
+  done
+  n="$(IFS=-; echo "${nums[*]}")"
+  mods="$(tr ',' '\n' <<<"$mods" | sed '/^$/d' | awk '!s[$0]++' | paste -sd, -)"
+  args="task=$(IFS=+; echo "${nums[*]}")${mods:+ modules=$mods}${typ:+ type=$typ}"
+  [ -z "$why" ]
+}
+# Check every prompt before the first session: a missing one should show now, not hours into the queue.
+bad=0
+for t in "$@"; do
+  [[ "$t" =~ ^[0-9]+(\+[0-9]+)*$ ]] || { echo "task numbers look like 01 or 10+11 (got: $t)" >&2; exit 1; }
+  resolve "$t" || { say "STOP task-$n: $why"; bad=1; }
+done
+[ "$bad" = 0 ] || { say "not run: $*"; say "log: $LOG"; exit 3; }
+
 ALL="$*"; FIRST=1
 for t in "$@"; do
   shift; REST="$*"
@@ -295,19 +343,7 @@ for t in "$@"; do
       [ -z "${!v:-}" ] || { say "$v was not used by the first task, dropped"; unset "$v"; }
     done
   fi
-  # "10+11" -> task=10+11, modules = union of each prompt's modules, type = first prompt's type
-  nums=(); mods=""; typ=""
-  for x in ${t//+/ }; do
-    n1="$(printf '%02d' "$((10#$x))")"; nums+=("$n1")
-    f="$(ls ${PROMPT_GLOB//\{NN\}/$n1} 2>/dev/null | head -1 || true)"   # || true: no match must reach the stop below
-    [ -n "$f" ] || stop "$n1" "no prompt file (${PROMPT_GLOB//\{NN\}/$n1}). Write it with /sdd-impl:spec"
-    a="$(grep -o '/sdd-impl:impl task=[^`]*' "$f" | head -1 | sed 's#^/sdd-impl:impl ##' || true)"
-    [ -n "$a" ] || stop "$n1" "prompt has no '/sdd-impl:impl task=' run line: $f"
-    mods="$mods,$(argval "$a" modules)"; [ -n "$typ" ] || typ="$(argval "$a" type)"
-  done
-  n="$(IFS=-; echo "${nums[*]}")"
-  mods="$(tr ',' '\n' <<<"$mods" | sed '/^$/d' | awk '!s[$0]++' | paste -sd, -)"
-  args="task=$(IFS=+; echo "${nums[*]}")${mods:+ modules=$mods}${typ:+ type=$typ}"
+  resolve "$t" || { stop_task "$n" "$why"; continue; }
 
   i=0
   while :; do
@@ -318,14 +354,14 @@ for t in "$@"; do
       note=""; [ -n "${SDD_IMPL_IMPL_NOTE:-}" ] && { note=$'\n\n'"Evidence from the user to fix on this slice: $SDD_IMPL_IMPL_NOTE"; SDD_IMPL_IMPL_NOTE=""; }
       say "task-$n impl (#$i): $args"
       [ -z "$STOPPED" ] || note="$note"$'\n\n'"Tasks stopped earlier in this queue, not merged: $STOPPED. If this task needs any of them, declared or not, stop with \`depends:\`."
-      r="$(run "$LOG/$n-$i-impl.log" impl "/sdd-impl:impl $args$note")"
+      session "$LOG/$n-$i-impl.log" impl "/sdd-impl:impl $args$note"
     fi
     [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
     [ "$r" = "AUTO_RESULT: ok done" ] && { say "task-$n all slices merged"; IN_A_ROW=0; break; }
     [[ "$r" == "AUTO_RESULT: ok run="* ]] || { stop_task "$n" "impl ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-impl.log)"; continue 2; }
-    rundir="${r#AUTO_RESULT: ok run=}"; left=0
+    rundir="${r#AUTO_RESULT: ok run=}"; left="unknown"   # a resumed run doesn't say: the next impl session reads the plan and answers "ok done" if none is left
     if [[ "$rundir" == *" slices_left="* ]]; then left="${rundir##* slices_left=}"; left="${left//[^0-9]/}"; rundir="${rundir%% slices_left=*}"; fi
-    left="${left:-0}"
+    left="${left:-unknown}"
 
     byhand=0
     if [ -n "${SDD_IMPL_RESUME_PR:-}" ]; then
@@ -333,7 +369,7 @@ for t in "$@"; do
     else
       vnote=""; [ -n "${SDD_IMPL_VALIDATE_NOTE:-}" ] && { vnote=$'\n\n'"User's call for this run: $SDD_IMPL_VALIDATE_NOTE"; SDD_IMPL_VALIDATE_NOTE=""; }
       say "task-$n validate: $rundir"
-      r="$(run "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote")"
+      session "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote"
     fi
     [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
     [[ "$r" =~ ^AUTO_RESULT:\ ok\ pr=#?([0-9]+)(\ head=([0-9a-f]{40}))? ]] && { pr="${BASH_REMATCH[1]}"; checked="${BASH_REMATCH[3]:-}"; } || { stop_task "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"; continue 2; }
@@ -349,7 +385,7 @@ for t in "$@"; do
     for pf in "$OUT"/*/plan.md; do
       [ -f "$pf" ] && grep -q "| #$pr | submitted |" "$pf" && perl -pi -e "s/\\| #$pr \\| submitted \\|/| #$pr | merged |/" "$pf" || true
     done
-    [ "$left" -gt 0 ] || break
+    [[ "$left" =~ ^0+$ ]] && break
   done
 done
 [ -z "$STOPPED" ] || finish

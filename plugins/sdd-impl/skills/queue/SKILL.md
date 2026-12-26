@@ -32,7 +32,7 @@ Run in the background from ROOT:
 sdd-impl-queue $ARGUMENTS
 ```
 The script prints its log folder first (`.sdd-impl/output/_queue/<timestamp>/`, with `summary.log` and one log per session).
-Report that folder and how to stop the queue (kill the script's process; running sessions end with it).
+Report that folder and how to stop the queue: `kill <pid of sdd-impl-queue>` ends the running session too, within about 10 seconds. Not `kill -9`: it leaves the session running, and that session can still push or open a PR.
 
 ## When it ends
 Read `summary.log`. A stopped task does not end the queue: the next tasks still run, unless there was a usage limit, an environment problem, or two stops in a row. The last lines list the tasks that `stopped` and were `not run`, and count the `reports`.
