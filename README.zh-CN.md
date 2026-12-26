@@ -87,7 +87,7 @@ flowchart TD
   B5 --> D{判定}
   D -->|VALID| C["C. 落后则 rebase<br/>创建 issue + PR"]
   D -->|INVALID| X["报告缺陷<br/>分支和草稿保持不变"]
-  D -->|不确定| H["询问人工<br/>队列停止"]
+  D -->|不确定| H["询问人工<br/>任务停止"]
 ```
 
 端口被占用、缺少 Docker 或工具、超时，属于环境问题而不是缺陷：判定为不确定，绝不当作通过。
@@ -121,7 +121,7 @@ sequenceDiagram
 - 禁用的工具：`gh pr merge`、force push（只允许验证会话的 `--force-with-lease=<branch>:<sha>` 这一种形式）、push 到默认分支、唤醒和 Monitor。实现会话还禁止 `gh issue/pr create` 和 `git add -A`/`.`。
 - 每次合并后，队列会删除该切片的 worktree、本地分支和远程分支（`queue.cleanup_merged`，默认开启）。只有当它们仍停在已合并 PR 的最后一个提交上、且 worktree 没有未提交的改动时才删除，否则保留并在日志中写明原因。清理失败不会让队列停止。
 - 会话不加载自动记忆（`queue.auto_memory`，默认关闭），以免 MEMORY.md 中过时的进度记录与 gh 和 plan 的切片表相矛盾。
-- 任何没有以合并结束的情况都会让队列停止。原因写在 `summary.log` 的最后一行。修复后从该任务编号重新运行。`SDD_IMPL_IMPL_NOTE`、`SDD_IMPL_RESUME_RUN`、`SDD_IMPL_RESUME_PR` 可以接着运行已停止的任务（见 `sdd-impl-queue` 文件头注释）。
+- 任何没有以合并结束的情况都会停止该任务，队列继续运行下一个任务。依赖已停止任务的任务会自行停止。遇到用量上限、环境问题或连续两个任务停止时，队列结束。`summary.log` 记录每个原因，并在末尾列出已停止和未运行的任务。修复原因后重新运行这些任务。`SDD_IMPL_IMPL_NOTE`、`SDD_IMPL_RESUME_RUN`、`SDD_IMPL_RESUME_PR` 可以接着运行已停止的任务（见 `sdd-impl-queue` 文件头注释）。
 
 ### 合并关口
 
@@ -130,7 +130,7 @@ PR 编号来自模型输出，所以队列在等待或合并之前会先与 GitH
 ```mermaid
 flowchart TD
   S["AUTO_RESULT: ok pr=N head=SHA"] --> O{"是本次 run 的 PR 吗？<br/>head 分支 = 草稿中的分支<br/>base = 默认分支<br/>作者 = gh 登录账号"}
-  O -- 否 --> STOP(["停止队列"])
+  O -- 否 --> STOP(["停止任务"])
   O -- 是 --> M{"queue.merge"}
   M -- manual --> W["等待有人合并"]
   M -- auto --> F{"完整读取了文件列表？<br/>没有改动敏感路径？<br/>head = 验证过的提交？"}

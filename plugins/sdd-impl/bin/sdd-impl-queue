@@ -3,7 +3,8 @@
 #   for each task: headless /sdd-impl:impl -> fresh headless /sdd-impl:validate (submits the PR)
 #   -> wait for merge (queue.merge=manual: a person merges; auto: merge on green required checks, pinned to the checked head)
 #   -> next slice of the same task while slices are left -> next task.
-# Anything that does not end in a merge stops the queue. Fix it, then run again from that task number.
+# Anything that does not end in a merge stops that task, and the queue goes on with the next one. The queue itself ends on a
+# usage limit, an environment problem, or two task stops in a row (a stop on an unmerged dependency does not count).
 #
 #   sdd-impl-queue 01 02 03        # dependency order, not numeric order
 #   sdd-impl-queue 10+11 12        # '+' bundles tasks into one plan; impl cuts it into PR slices
@@ -22,7 +23,7 @@ SELF="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BAS
 PLUGIN_ROOT="$(cd "$SELF/.." && pwd)"
 RULES="$PLUGIN_ROOT/config/unattended-rules.md"
 
-[ $# -ge 1 ] || { sed -n 2,19p "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ $# -ge 1 ] || { sed -n 2,20p "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 for c in claude gh jq git; do command -v "$c" >/dev/null || { echo "$c not found" >&2; exit 1; }; done
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "run inside the target git repository" >&2; exit 1; }
 CONFIG="${SDD_IMPL_CONFIG:-$ROOT/.sdd-impl/config.json}"
@@ -50,7 +51,20 @@ SENSITIVE="$(jq -r '.sensitive_areas // [] | .[]' "$CONFIG")"
 LOG="$OUT/_queue/$(date +%Y%m%d%H%M%S)"; mkdir -p "$LOG"
 echo "log: $LOG"
 say()  { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG/summary.log"; }
-stop() { say "STOP task-$1: $2"; say "log: $LOG"; exit 3; }
+# stop ends the queue. stop_task gives up on one task; the caller then moves on with `continue 2`.
+stop() { say "STOP task-$1: $2"; finish "$1"; }
+STOPPED=""; IN_A_ROW=0; REST=""
+stop_task() {
+  case "$2" in *"AUTO_RESULT: stop reason=env:"*) stop "$1" "$2" ;; esac
+  say "STOP task-$1: $2"; STOPPED="${STOPPED:+$STOPPED }${1//-/+}"   # "02-03" back to the argument form 02+03
+  case "$2" in *"AUTO_RESULT: stop reason=depends:"*) ;; *) IN_A_ROW=$((IN_A_ROW+1)) ;; esac
+  [ "$IN_A_ROW" -lt 2 ] || { say "two tasks stopped in a row, ending the queue"; finish; }
+}
+# finish [<task that ended the queue>]: say what is left, exit 3
+finish() {
+  local last="${1:-}"; say "stopped: ${STOPPED:+$STOPPED }${last//-/+}"; [ -z "$REST" ] || say "not run: $REST"
+  say "log: $LOG"; exit 3
+}
 
 # Subscription-only runs: -p uses an API key when one is in the environment, so clear them first.
 if [ "$(cfg .queue.subscription_only)" = true ]; then
@@ -235,7 +249,9 @@ ME="$(gh api user -q .login 2>/dev/null)" || { echo "gh is not logged in (gh aut
 if [ "$(cfg .queue.require_docker)" = true ]; then docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }; fi
 say "start: $* (repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
 
+ALL="$*"
 for t in "$@"; do
+  shift; REST="$*"
   # "10+11" -> task=10+11, modules = union of each prompt's modules, type = first prompt's type
   nums=(); mods=""; typ=""
   for x in ${t//+/ }; do
@@ -252,17 +268,18 @@ for t in "$@"; do
 
   i=0
   while :; do
-    i=$((i+1)); [ "$i" -le "$MAX_SLICES" ] || stop "$n" "more slices than queue.max_slices=$MAX_SLICES"
+    i=$((i+1)); [ "$i" -le "$MAX_SLICES" ] || { stop_task "$n" "more slices than queue.max_slices=$MAX_SLICES"; continue 2; }
     if [ -n "${SDD_IMPL_RESUME_RUN:-}" ]; then
       r="AUTO_RESULT: ok run=$SDD_IMPL_RESUME_RUN"; SDD_IMPL_RESUME_RUN=""; say "task-$n impl skipped (SDD_IMPL_RESUME_RUN)"
     else
       note=""; [ -n "${SDD_IMPL_IMPL_NOTE:-}" ] && { note=$'\n\n'"Evidence from the user to fix on this slice: $SDD_IMPL_IMPL_NOTE"; SDD_IMPL_IMPL_NOTE=""; }
       say "task-$n impl (#$i): $args"
+      [ -z "$STOPPED" ] || note="$note"$'\n\n'"Tasks stopped earlier in this queue, not merged: $STOPPED. If this task needs any of them, declared or not, stop with \`depends:\`."
       r="$(run "$LOG/$n-$i-impl.log" impl "/sdd-impl:impl $args$note")"
     fi
     [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
-    [ "$r" = "AUTO_RESULT: ok done" ] && { say "task-$n all slices merged"; break; }
-    [[ "$r" == "AUTO_RESULT: ok run="* ]] || stop "$n" "impl ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-impl.log)"
+    [ "$r" = "AUTO_RESULT: ok done" ] && { say "task-$n all slices merged"; IN_A_ROW=0; break; }
+    [[ "$r" == "AUTO_RESULT: ok run="* ]] || { stop_task "$n" "impl ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-impl.log)"; continue 2; }
     rundir="${r#AUTO_RESULT: ok run=}"; left=0
     if [[ "$rundir" == *" slices_left="* ]]; then left="${rundir##* slices_left=}"; left="${left//[^0-9]/}"; rundir="${rundir%% slices_left=*}"; fi
     left="${left:-0}"
@@ -276,14 +293,14 @@ for t in "$@"; do
       r="$(run "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote")"
     fi
     [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
-    [[ "$r" =~ ^AUTO_RESULT:\ ok\ pr=#?([0-9]+)(\ head=([0-9a-f]{40}))? ]] && { pr="${BASH_REMATCH[1]}"; checked="${BASH_REMATCH[3]:-}"; } || stop "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"
+    [[ "$r" =~ ^AUTO_RESULT:\ ok\ pr=#?([0-9]+)(\ head=([0-9a-f]{40}))? ]] && { pr="${BASH_REMATCH[1]}"; checked="${BASH_REMATCH[3]:-}"; } || { stop_task "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"; continue 2; }
     why=""
-    pr_is_ours || stop "$n" "$why"
-    [ "$MERGE_MODE" = manual ] || [ "$byhand" = 1 ] || [ -n "$checked" ] || stop "$n" "PR #$pr not merged: validate did not report the commit it checked"
-    if [ "$MERGE_MODE" = auto ]; then auto_merge || stop "$n" "PR #$pr not merged: $why"
-    else manual_wait || stop "$n" "PR #$pr: $why"; fi
+    pr_is_ours || { stop_task "$n" "$why"; continue 2; }
+    [ "$MERGE_MODE" = manual ] || [ "$byhand" = 1 ] || [ -n "$checked" ] || { stop_task "$n" "PR #$pr not merged: validate did not report the commit it checked"; continue 2; }
+    if [ "$MERGE_MODE" = auto ]; then auto_merge || { stop_task "$n" "PR #$pr not merged: $why"; continue 2; }
+    else manual_wait || { stop_task "$n" "PR #$pr: $why"; continue 2; }; fi
     [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$MERGE_MODE" >>"$METRICS" || true
-    say "task-$n merged (PR #$pr), slices left $left"
+    say "task-$n merged (PR #$pr), slices left $left"; IN_A_ROW=0
     cleanup_merged
     # The next impl run refreshes the slice table with gh, but after the last slice there is no next run: mark it here.
     for pf in "$OUT"/*/plan.md; do
@@ -292,4 +309,5 @@ for t in "$@"; do
     [ "$left" -gt 0 ] || break
   done
 done
-say "done: $*"
+[ -z "$STOPPED" ] || finish
+say "done: $ALL"
