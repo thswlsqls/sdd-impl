@@ -18,8 +18,10 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 ## Validate-and-submit session (/sdd-impl:validate)
 - Run e2e or screen checks the same way as the implementation session (/sdd-impl:verify on an isolated stack).
 - If every gate passes, submit without asking. INVALID or uncertain: don't submit.
-- After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number>`
+- After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number> head=<full sha of the commit the gates passed on, from git rev-parse HEAD in the worktree>`
 
 ## Both
-- When stopping, the last line must be exactly: `AUTO_RESULT: stop reason=<one-line reason>`
+- When stopping, the last line must be exactly: `AUTO_RESULT: stop reason=<one-line reason>`. The queue then goes on with the next task, so start the reason with
+  - `env: ` when the cause is the environment and would hit every task (Docker, a tool, port, disk, network, login): the queue ends;
+  - `depends: ` when this task needs a task that is not merged: name that task.
 - Never merge a PR, push to the default branch, or force push (except validate C-0's `--force-with-lease=<branch>:<sha>` form).

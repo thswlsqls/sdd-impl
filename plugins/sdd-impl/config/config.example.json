@@ -71,7 +71,7 @@
     ".claude/",
     ".sdd-impl/"
   ],
-  "$sensitive_areas": "Do not change unless the spec explicitly asks. .sdd-impl/ is pipeline state and never goes on a work branch.",
+  "$sensitive_areas": "Do not change unless the spec explicitly asks. .sdd-impl/ is pipeline state and never goes on a work branch. Entries are globs matched on whole path parts at any depth (* also crosses /, ** may match nothing); queue.merge=auto leaves a PR that touches one to a person.",
 
   "review_budget": {
     "prod_lines": 400,
@@ -120,7 +120,7 @@
     "$merge": "manual = wait until a person merges the PR, then continue. auto = merge when every required check passes on the pinned head commit.",
     "merge_method": "merge",
     "required_checks": [],
-    "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. Empty = every reported check must pass and at least one must exist.",
+    "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. auto does not start while this is empty.",
     "manual_wait_min": 1440,
     "cleanup_merged": true,
     "$cleanup_merged": "After a merge, remove the slice's worktree, local branch, and remote branch, but only when each is still at the merged PR head and the worktree is clean. false keeps them.",
