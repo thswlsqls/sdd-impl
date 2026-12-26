@@ -7,7 +7,7 @@
 - {doc path} §{section}
 - {code paths the implementer should open before planning}
 
-## Questions and recommendations (used as-is when the user says "you decide")
+## Questions and recommendations (when the user says "you decide", the implementer re-judges these from the code)
 - Q {question}: {recommended answer} (recommended) — {one-line reason}
 
 ## Settled ({date}, user)
