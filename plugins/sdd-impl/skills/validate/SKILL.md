@@ -41,7 +41,7 @@ Arguments: $ARGUMENTS
    Port in use, lock held, Docker or a tool unavailable, timeout: environment, not a defect. Report uncertain; never dress it up as a pass. Docs-only slices skip this gate and say so.
    If config `verify.enabled` and a user-visible surface changed, run `/sdd-impl:verify`. `FAIL` → INVALID; don't fix it here. `ENV` → write "skipped" and the reason in the PR body's "Manual check".
 4. **Submission format**: issue and PR titles follow `conventions.commit_title` and equal the commit title. The PR body has a `Closes #` placeholder.
-   Remove local absolute paths, `.sdd-impl/` paths, and pipeline jargon (AC, plan, slice) from the bodies (outside the helper comment). Over `doc_limits` → remove duplicates first; if only facts remain, keep them and report word counts before/after.
+   Remove local absolute paths, `.sdd-impl/` paths, and pipeline jargon (AC, plan, slice) from the bodies (outside the helper comment). Over `doc_limits` → remove duplicates first; if only facts remain, keep them.
    Fill every `{...}` placeholder except `Closes` with real values (unfillable → INVALID).
 5. **Code review and secrets**: if `review.code_review`, run the built-in `/code-review` once with the slice branch as its target: `/code-review <level> <branch>` (report only, no `--fix` or `--comment`).
    Pass the branch explicitly: this session runs in the main checkout, so a bare `/code-review` compares the default branch with itself and sees an empty diff. If the review reports an empty diff anyway, it reviewed the wrong target — run it again before trusting "no findings".
@@ -49,7 +49,7 @@ Arguments: $ARGUMENTS
    Confirm each finding in code yourself. A confirmed behavior bug → INVALID (with file:line). Style or cleanup suggestions → report only.
    A confirmed behavior problem you let pass because the task or plan allows it or leaves it out of scope → still VALID, but add it to the PR body under "Known limits": what goes wrong and when, with file:line.
    Most serious first, at most 5. The session report is not read in unattended runs; the PR body is what the reviewer sees. Over `doc_limits` → shorten other sections first.
-   If `review.secrets_scan` is non-empty, run it with `{base}` = `origin/<default_branch>`. Any finding → uncertain (unattended runs stop; a person decides).
+   If `review.secrets_scan` is non-empty, run it in `<wt>` with `{base}` = `origin/<default_branch>`: in the main checkout `HEAD` is not the slice, so the scan would cover nothing and pass. Any finding → uncertain (unattended runs stop; a person decides).
 
 Verdict: all gates pass → VALID → C. Any defect proven by evidence → INVALID → report and end (drafts and branch unchanged). No conclusion → uncertain → ask the user (unattended runs stop).
 
@@ -59,7 +59,7 @@ Verdict: all gates pass → VALID → C. Any defect proven by evidence → INVAL
 1. Issue: look for the same title in `gh issue list -R <repo> --author @me --state open --limit 1000 --json number,title`. Reuse it, else `gh issue create -R <repo> --title "<title>" --body-file <tmp body>`.
 2. PR: reuse `gh pr list -R <repo> --head <branch> --state open --json number,url` if present, else replace `Closes` with the real number and
    `gh pr create -R <repo> --base <default_branch> --head <branch> --title "<title>" --body-file <tmp body>`.
-3. Record: in the plan's slice table set the PR number and state `submitted`. Append `-` to the run folder name (if `<RUN>-` exists, don't; report it).
+3. Record: in the plan's slice table set PR to `#<number>` and State to `submitted` (the queue looks for exactly that). Append `-` to the run folder name (if `<RUN>-` exists, don't; report it).
 
 ## D. Report
 Per work-key: VALID / INVALID / uncertain, one line of evidence per gate (what you opened or ran).
