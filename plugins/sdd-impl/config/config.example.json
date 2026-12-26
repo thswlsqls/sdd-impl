@@ -5,7 +5,7 @@
     "repo": "owner/name",
     "default_branch": "main",
     "code_root": ".",
-    "$code_root": "Directory that holds the code. Build commands run here; size counting looks only here."
+    "$code_root": "Directory that holds the code; size counting looks only here. Build commands run in build.workdir."
   },
 
   "paths": {
@@ -128,7 +128,7 @@
     "$permission_mode": "Headless sessions cannot answer prompts. bypassPermissions with the queue's deny list is the tested setup; use what your security policy allows.",
     "model": "",
     "effort": "",
-    "$model": "Empty = the session uses your normal Claude Code model and effort, so harness and model upgrades apply without config changes. Pin only to compare runs.",
+    "$model": "Empty = the session uses your normal Claude Code model and effort, so harness and model upgrades apply without config changes. Pin only to compare runs. If the work looks shallow, raise effort before adding rules.",
     "budget_usd": "",
     "wall_cap_sec": "",
     "$wall_cap_sec": "Empty = no limit. A hard stop for hung sessions, not a target: the session is killed. Start high, for example 21600 (6 hours).",
