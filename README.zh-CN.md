@@ -107,7 +107,7 @@ sequenceDiagram
   I-->>Q: AUTO_RESULT: ok run={dir} slices_left={n}
   Q->>V: claude -p "/sdd-impl:validate {dir}"
   V->>G: 创建 issue + PR
-  V-->>Q: AUTO_RESULT: ok pr={number}
+  V-->>Q: AUTO_RESULT: ok pr={number} head={sha}
   Q->>G: 是本次 run 的 PR 吗？(head 分支、base、作者)
   alt queue.merge = auto
     Q->>G: 等待检查，固定在已检查的 head 上合并
@@ -129,11 +129,11 @@ PR 编号来自模型输出，所以队列在等待或合并之前会先与 GitH
 
 ```mermaid
 flowchart TD
-  S["AUTO_RESULT: ok pr=N"] --> O{"是本次 run 的 PR 吗？<br/>head 分支 = 草稿中的分支<br/>base = 默认分支<br/>作者 = gh 登录账号"}
+  S["AUTO_RESULT: ok pr=N head=SHA"] --> O{"是本次 run 的 PR 吗？<br/>head 分支 = 草稿中的分支<br/>base = 默认分支<br/>作者 = gh 登录账号"}
   O -- 否 --> STOP(["停止队列"])
   O -- 是 --> M{"queue.merge"}
   M -- manual --> W["等待有人合并"]
-  M -- auto --> F{"完整读取了文件列表？<br/>.github/ 下没有改动？<br/>head 没有变化？"}
+  M -- auto --> F{"完整读取了文件列表？<br/>没有改动敏感路径？<br/>head = 验证过的提交？"}
   F -- 否 --> STOP
   F -- 是 --> C{"固定 head 上的检查<br/>每个必需名称都是 SUCCESS"}
   C -- 否 --> STOP

@@ -107,7 +107,7 @@ sequenceDiagram
   I-->>Q: AUTO_RESULT: ok run={dir} slices_left={n}
   Q->>V: claude -p "/sdd-impl:validate {dir}"
   V->>G: 이슈 + PR 열기
-  V-->>Q: AUTO_RESULT: ok pr={number}
+  V-->>Q: AUTO_RESULT: ok pr={number} head={sha}
   Q->>G: 이번 run의 PR인가? (head 브랜치, base, 작성자)
   alt queue.merge = auto
     Q->>G: 검사를 기다려 확인한 head에 고정해 머지
@@ -129,11 +129,11 @@ PR 번호는 모델 출력에서 나오므로, 큐는 기다리거나 머지하�
 
 ```mermaid
 flowchart TD
-  S["AUTO_RESULT: ok pr=N"] --> O{"이번 run의 PR인가?<br/>head 브랜치 = 초안의 브랜치<br/>base = 기본 브랜치<br/>작성자 = gh 로그인"}
+  S["AUTO_RESULT: ok pr=N head=SHA"] --> O{"이번 run의 PR인가?<br/>head 브랜치 = 초안의 브랜치<br/>base = 기본 브랜치<br/>작성자 = gh 로그인"}
   O -- 아니오 --> STOP(["큐 정지"])
   O -- 예 --> M{"queue.merge"}
   M -- manual --> W["사람이 머지할 때까지 대기"]
-  M -- auto --> F{"파일 목록을 끝까지 읽었나?<br/>.github/ 아래 변경 없음?<br/>head 그대로?"}
+  M -- auto --> F{"파일 목록을 끝까지 읽었나?<br/>민감 경로 변경 없음?<br/>head = 검증한 커밋?"}
   F -- 아니오 --> STOP
   F -- 예 --> C{"고정한 head의 검사<br/>필수 이름이 모두 SUCCESS"}
   C -- 아니오 --> STOP
