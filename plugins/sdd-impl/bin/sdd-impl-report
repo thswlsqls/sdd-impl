@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Report a problem that does not stop the task: text on standard input -> one line in $SDD_IMPL_REPORTS (set by sdd-impl-queue).
+# Standard input, not arguments: backticks or $() in an argument would run in the caller's shell.
+#   sdd-impl-report <<'EOF'
+#   <one line>
+#   EOF
+# Prints the same line whether or not a queue is collecting reports, so a session never has to act on the result.
+set -euo pipefail
+export LC_ALL=C   # work on bytes: a multibyte character cut by the cap is not an error
+usage() { echo "nothing reported: put the text on standard input, e.g. sdd-impl-report <<'EOF'" >&2; exit 2; }
+[ $# -eq 0 ] && [ ! -t 0 ] || usage
+# One line per report: control characters become spaces. The cap keeps a piped log from filling the file.
+text="$(head -c 2000 | tr '[:cntrl:]' ' ' | sed 's/^ *//; s/ *$//')"
+[ -n "$text" ] || usage
+[ -z "${SDD_IMPL_REPORTS:-}" ] || printf '%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$text" >>"$SDD_IMPL_REPORTS" || true
+echo "Noted. Go on with the task."
