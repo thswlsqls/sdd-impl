@@ -80,7 +80,7 @@
     "hard_prod_lines": 500,
     "max_files": 45,
     "test_lines": 600,
-    "test_paths": "(\\.test\\.|\\.spec\\.|/tests?/|__tests__|/fixtures/)",
+    "test_paths": "(\\.test\\.|\\.spec\\.|_test\\.go$|(^|/)tests?/|__tests__|(^|/)fixtures/)",
     "generated_paths": "(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|/generated/)",
     "$budget": "prod_lines is what a reviewer reads at once. plan_prod_lines = prod_lines / 1.25 because measured size usually comes out ~1.25× the estimate. Measured prod over hard_prod_lines stops the session."
   },
