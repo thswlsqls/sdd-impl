@@ -18,7 +18,7 @@ Arguments: $ARGUMENTS
 ## Input
 - Run folder (or a draft inside it). Relative paths are relative to the repo root `ROOT` (`git rev-parse --show-toplevel`).
   Not found → ask. A folder name ending in `-` was already submitted: report and stop.
-- Config `ROOT/.sdd-impl/config.json`: `project`, `build`, `contract_checklist`, `conventions`, `sensitive_areas`, `doc_limits`, `review`, `verify`.
+- Config `ROOT/.sdd-impl/config.json`: `project`, `build`, `contract_checklist`, `conventions`, `sensitive_areas`, `doc_limits`, `review`, `verify`, `metrics_file`.
 - From the drafts' "sdd-impl submit helper" comment read work-key, plan, branch, commit, worktree. From plan.md read this slice's acceptance criteria, contract impact, out of scope, and decisions.
 
 ## A. Pin the target
@@ -64,4 +64,11 @@ Verdict: all gates pass → VALID → C. Any defect proven by evidence → INVAL
 ## D. Report
 Per work-key: VALID / INVALID / uncertain, one line of evidence per gate (what you opened or ran).
 VALID → issue and PR URLs and per-module rerun results. INVALID → the defect and how to fix it (re-run `/sdd-impl:impl <same input>` with the INVALID evidence).
+If config `metrics_file` is set, append one tab-separated line (real tabs) for every verdict, submitted or not. It shows which gates find defects, so copy what this run did; don't guess:
+`kind=validate	at=<date +%Y-%m-%dT%H:%M>	work=<WORK_KEY>	slice=<SLICE_KEY>	verdict=<VALID|INVALID|uncertain>	failed_gates=<list|none>	found_by=<list|none>	verify=<PASS|FAIL|ENV|N/A|none>	review_findings=<n|none>	review_blocking=<n|none>	run=<RUN_ID>`
+- WORK_KEY is the plan's folder name, SLICE_KEY the draft's file name without `-pr.md`, RUN_ID the run folder name without the trailing `-`.
+- `failed_gates`: the gates that failed or reached no conclusion, comma-separated: `target` (A), `plan` (B-1), `hygiene` (B-2), `build` (B-3), `verify` (the screen check in B-3), `format` (B-4), `review` (the code review in B-5), `secrets` (the scan in B-5).
+- `found_by`: one entry per blocking defect, comma-separated. Join the gates that each found the same defect with `+`: `plan+review,review` is two defects, one found by both gates and one by the review alone.
+- `verify`: the `VERIFY:` result, `none` if it didn't run. `review_findings`: what `/code-review` reported; `review_blocking`: those you confirmed as INVALID; both `none` if it didn't run.
+
 Merging and worktree cleanup are the user's (or the queue's): `git worktree remove <path>`, then merge the PR.

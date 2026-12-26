@@ -36,6 +36,8 @@ REPO_SLUG="$(cfg .project.repo)"; [ -n "$REPO_SLUG" ] || { echo "config project.
 OUT="$(abs "$(cfg .paths.output_dir)")"; INPUTS="$(abs "$(cfg .paths.inputs_dir)")"
 PROMPT_GLOB="$(cfg .inputs.prompts_glob)"; PROMPT_GLOB="${PROMPT_GLOB//\{inputs_dir\}/$INPUTS}"
 METRICS="$(cfg .metrics_file)"; [ -z "$METRICS" ] || METRICS="$(abs "$METRICS")"
+# In each session's metrics line: results are only comparable within one plugin version and effort.
+PLUGIN_VERSION="$(jq -r '.version // empty' "${SDD_IMPL_PLUGIN_DIR:-$PLUGIN_ROOT}/.claude-plugin/plugin.json" 2>/dev/null || true)"
 MERGE_MODE="$(cfg .queue.merge)"; MERGE_MODE="${MERGE_MODE:-manual}"
 MERGE_METHOD="$(cfg .queue.merge_method)"; MERGE_METHOD="${MERGE_METHOD:-merge}"
 MANUAL_WAIT_MIN="$(cfg .queue.manual_wait_min)"; MANUAL_WAIT_MIN="${MANUAL_WAIT_MIN:-1440}"
@@ -158,9 +160,9 @@ run() {
 session_metric() {
   [ -n "$METRICS" ] || return 0
   mkdir -p "$(dirname "$METRICS")"
-  jq -r --arg at "$(date +%Y-%m-%dT%H:%M)" --arg task "${n:-}" --arg call "${i:-}" --arg stage "$2" --argjson wall "$3" '
+  jq -r --arg at "$(date +%Y-%m-%dT%H:%M)" --arg task "${n:-}" --arg call "${i:-}" --arg stage "$2" --argjson wall "$3" --arg plugin "${PLUGIN_VERSION:-unknown}" --arg effort "${EFFORT:-default}" '
     ([(.modelUsage // {})[]]) as $m | def sum($k): [$m[] | .[$k] // 0] | add // 0;
-    "kind=session\tat=\($at)\ttask=\($task)\tcall=\($call)\tstage=\($stage)\tmodels=\((.modelUsage // {}) | keys | join(","))\tturns=\(.num_turns // 0)\twall_s=\($wall)\tin=\(sum("inputTokens"))\tout=\(sum("outputTokens"))\tcache_read=\(sum("cacheReadInputTokens"))\tcache_write=\(sum("cacheCreationInputTokens"))\tcost_usd=\(.total_cost_usd // 0 | . * 100 | round / 100)\tsubtype=\(.subtype // "")"' \
+    "kind=session\tat=\($at)\ttask=\($task)\tcall=\($call)\tstage=\($stage)\tmodels=\((.modelUsage // {}) | keys | join(","))\tturns=\(.num_turns // 0)\twall_s=\($wall)\tin=\(sum("inputTokens"))\tout=\(sum("outputTokens"))\tcache_read=\(sum("cacheReadInputTokens"))\tcache_write=\(sum("cacheCreationInputTokens"))\tcost_usd=\(.total_cost_usd // 0 | . * 100 | round / 100)\tsubtype=\(.subtype // "")\tplugin=\($plugin)\teffort=\($effort)"' \
     "$1" >>"$METRICS" 2>/dev/null || true
 }
 limit_stop() { stop "$1" "usage limit reached. Run again from this task once the limit resets"; }
