@@ -118,11 +118,21 @@ limits() {
 # clock <epoch>: BSD date, then GNU date
 clock() { date -r "$1" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date -d "@$1" '+%Y-%m-%d %H:%M:%S %Z'; }
 
-# end_group <pid>: TERM the session's process group, then KILL what is left of it after 10 s
+# end_group <pid>: TERM the session's process group, then KILL what is left of it after 10 s; 1 if something still runs
 end_group() {
   local k; kill -TERM -- -"$1" 2>/dev/null || return 0
   for k in 1 2 3 4 5 6 7 8 9 10; do sleep 1; kill -0 -- -"$1" 2>/dev/null || return 0; done
-  kill -KILL -- -"$1" 2>/dev/null || true
+  kill -KILL -- -"$1" 2>/dev/null || return 0
+  sleep 1; ! kill -0 -- -"$1" 2>/dev/null
+}
+# stopped <pid of run()>: the queue got a signal. End the session from here, not from run(): closing a terminal signals
+# run() too, and it may be gone already. The session's group is in $LOG/.group, written by run().
+stopped() {
+  trap '' INT TERM HUP; kill -TERM "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true
+  local g; g="$(cat "$LOG/.group" 2>/dev/null || true)"; rm -f "$LOG/.result" "$LOG/.group"
+  if [ -n "$g" ] && end_group "$g"; then say "stopped by a signal during task-$n; its session was ended (log $LOG)"
+  else say "stopped by a signal during task-$n, but its session may still be running: check for claude -p${g:+, process group $g} (log $LOG)"; fi
+  exit 143
 }
 # session <log> <impl|validate> <prompt>  -> r = the result line from run().
 # bash holds a trap back until a foreground command ends, so run() goes to the background and this waits for it:
@@ -130,10 +140,10 @@ end_group() {
 session() {
   local job
   (set +e; run "$@") >"$LOG/.result" & job=$!   # set +e: one failed read in run() must not lose the result
-  trap 'kill -TERM '"$job"' 2>/dev/null; wait '"$job"' 2>/dev/null || true; rm -f "$LOG/.result"; say "stopped by a signal during task-$n; its session was ended (log $LOG)"; exit 143' INT TERM HUP
+  trap "stopped $job" INT TERM HUP
   wait "$job" || true
   trap - INT TERM HUP
-  r="$(cat "$LOG/.result")"; rm -f "$LOG/.result"
+  r="$(cat "$LOG/.result")"; rm -f "$LOG/.result" "$LOG/.group"
 }
 
 # run <log> <impl|validate> <prompt>  -> prints the session's last AUTO_RESULT line (or a synthesized one)
@@ -144,14 +154,14 @@ run() {
   prompt="$prompt"$'\n\n'"$(limits "$kind" "$t0")"
   # Own process group, so build tools and background shells die with the session.
   set -m; (cd "$ROOT" && exec "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" & pid=$!; set +m
-  trap 'end_group '"$pid"'; exit 143' TERM
+  echo "$pid" >"$LOG/.group"
   if [ -n "$WALL_CAP" ]; then
     while kill -0 "$pid" 2>/dev/null; do
-      if [ $(( $(date +%s) - t0 )) -ge "$WALL_CAP" ]; then capped=1; end_group "$pid"; break; fi
-      sleep 5 & wait $! || true   # a signal interrupts wait, but not a foreground sleep
+      if [ $(( $(date +%s) - t0 )) -ge "$WALL_CAP" ]; then capped=1; end_group "$pid" 2>/dev/null || true; break; fi
+      sleep 5
     done
   fi
-  wait "$pid" 2>/dev/null || true; trap - TERM
+  wait "$pid" 2>/dev/null || true
   if jq -e 'type == "object"' "$log.json" >/dev/null 2>&1; then
     { jq -r '.result // ""' "$log.json"; cat "$log.err"; } >"$log"; session_metric "$log.json" "$kind" "$(( $(date +%s) - t0 ))"
   else
