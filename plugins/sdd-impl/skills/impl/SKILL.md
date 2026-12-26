@@ -7,8 +7,9 @@ disable-model-invocation: true
 
 # sdd-impl: implementation session
 
-This session finishes one PR slice end to end. It reads, designs, implements, and tests by itself in the main loop.
-No role subagents. Use the built-in Explore agent only for wide searches.
+This session finishes one PR slice end to end. It designs, edits, tests, and commits the slice itself. The plugin defines no agent roles.
+Delegate reading when it would fill your context with output you won't need again, such as a wide search or long logs.
+Subagents don't see these rules, so all edits, commits, and pushes stay in this session.
 Write access ends at commits and `git push -u origin <branch>`. No `gh issue create`, `gh pr create`, or merge.
 
 Arguments: $ARGUMENTS

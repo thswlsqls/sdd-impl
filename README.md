@@ -15,7 +15,7 @@
 
 > [!NOTE]
 > **First principle: get the most out of the model provider's coding-agent harness, and gain from every upgrade to it.**
-> sdd-impl does none of the agent's work. Reading, design, coding, and testing stay in Claude Code's own main loop, with no role subagents and no pinned model or effort. The plugin only shapes what the agent is given and when, so each model and harness release carries straight through.
+> sdd-impl does none of the agent's work. Design, coding, and testing stay in Claude Code's own main loop, and it hands off reading only when that helps. There are no role subagents and no pinned model or effort. The plugin only shapes what the agent is given and when, so each model and harness release carries straight through.
 
 A Claude Code plugin that turns written specs into merged pull requests. You write a task/prompt spec pair. One session reads the code, plans, cuts the work into PR slices a reviewer can read at once, and implements one slice in a git worktree. A second session, with a fresh context, re-checks the slice against the plan, the diff, and a cache-free rebuild before it opens the issue and PR. A queue runs tasks back to back, unattended.
 
