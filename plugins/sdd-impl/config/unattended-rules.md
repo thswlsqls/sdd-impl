@@ -17,6 +17,7 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 
 ## Validate-and-submit session (/sdd-impl:validate)
 - Run e2e or screen checks with /sdd-impl:verify on an isolated stack. `FAIL` is INVALID: don't fix code in this session. `ENV` is recorded in the PR body as skipped.
+  Open only localhost in a browser. If a step would leave localhost or touch sign-in state or cookies, stop that check and record it as skipped.
 - If every gate passes, submit without asking. INVALID or uncertain: don't submit.
 - After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number>`
 
