@@ -13,19 +13,25 @@
   A thin layer that gets the most out of Claude Code
 </p>
 
+A Claude Code plugin that turns written specs into merged pull requests. You write a task/prompt spec pair. One session reads the code, plans, cuts the work into PR slices a reviewer can read at once, and implements one slice in a git worktree. A second session, with a fresh context, re-checks the slice against the plan, the diff, and a cache-free rebuild before it opens the issue and PR. A queue runs tasks back to back, unattended.
+
+## Intent and measured results
+
+Give a coding agent a long piece of work, and a person has to check each session's result and start the next one. sdd-impl was built so that once you have written the specs, implementation, validation, and PRs keep going while you are away.
+
 > [!NOTE]
 > **First principle: get the most out of the model provider's coding-agent harness, and gain from every upgrade to it.**
 > sdd-impl does none of the agent's work. Design, coding, and testing stay in Claude Code's own main loop, and it hands off reading only when that helps. There are no role subagents and no pinned model or effort. The plugin only shapes what the agent is given and when, so each model and harness release carries straight through.
 
-A Claude Code plugin that turns written specs into merged pull requests. You write a task/prompt spec pair. One session reads the code, plans, cuts the work into PR slices a reviewer can read at once, and implements one slice in a git worktree. A second session, with a fresh context, re-checks the slice against the plan, the diff, and a cache-free rebuild before it opens the issue and PR. A queue runs tasks back to back, unattended.
+| Problem | What sdd-impl does | What the measurements confirmed |
+|---|---|---|
+| A person has to start the next step after every session | **Unattended queue**: reads the one result line (`AUTO_RESULT`) each session leaves and moves on to the next slice or task. When it stops, it records why | In the predecessor's records, 1,269 of 1,563 points where a session ended (81%) were passed automatically. sdd-impl's queue ran and merged an independent task even after two earlier tasks had stopped |
+| A large change is hard to handle in one go | **Slicing**: PR boundaries are set after reading the code, to fit a review budget (`review_budget`). Each slice has one branch, one worktree, and one PR | When 2 small test tasks were sliced, the actual slice size was 1.06 times the estimate (median), and 1.45 times at most |
+| Defects remain even when the implementing session says it is done | **Fresh-session re-check**: a session that shares no context with the implementer checks again. Only it may open issues and PRs | In the predecessor's records, defects were found in 71 of 565 finished implementations (13%) before a PR was opened. sdd-impl's validation sessions listed all 5 behavior problems they had confirmed and let through (3 PRs) in the PR bodies |
+| When a spec is ambiguous, the agent guesses | **Task/prompt pair**: gives the sessions the goal, acceptance criteria, what to read first, questions with recommended answers, and decisions already made | It stopped on an ambiguous test task, and took the same task with a recommended answer through to merge |
+| An unattended run could merge a risky change | **Merge gate**: merges only after confirming the required checks, the sensitive paths, and the validated commit | All 58 queue tests, including those for the merge gate, passed. A real queue run refused to auto-merge a PR that changed `.github/` |
 
-What the plugin adds around the harness, in order of priority:
-
-1. **Unattended queue**: tasks run back to back without a person. Each session ends with one result line (`AUTO_RESULT`), and the queue moves on from it: next slice, next task, or stop with the reason.
-2. **Slicing for right-sized context**: PR boundaries are drawn after reading the code, by a review budget (`review_budget`), so each session works on one slice with the context that slice needs. One slice = one branch = one worktree = one PR.
-3. **Fresh-session re-check**: the validation session does not share context with the implementer, so it doesn't inherit its confidence. Only it may open issues and PRs.
-
-The task/prompt pair carries the intent into all three: the goal, acceptance criteria, what to read first, open questions with recommended answers, and decisions already made.
+"The predecessor's records" are the run records, from November 2026 on, of the private pipeline sdd-impl grew out of. An AI model judged what counted as a defect in them. The other results come from running sdd-impl v0.1.7 and the code that went into v0.1.10 in December 2026.
 
 ## How it works
 
