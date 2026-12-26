@@ -72,11 +72,30 @@ DENY_COMMON+=("Bash(git push origin $DEFAULT_BRANCH*)" "Bash(git push origin HEA
 # The implementation session never opens issues/PRs and never stages everything.
 DENY_IMPL=("${DENY_COMMON[@]}" "Bash(gh issue create *)" "Bash(gh pr create *)" "Bash(git -C * add -A*)" "Bash(git -C * add .)")
 
+# limits <impl|validate> <start epoch>  -> what to tell the session about its limits; names only the ones that are set
+limits() {
+  local out=""
+  [ -z "$WALL_CAP" ] || out="This session started at $(clock "$2") and is stopped at $(clock "$(($2 + WALL_CAP))"), whatever state it is in. Check the time with date."
+  [ -z "$BUDGET" ] || out="${out:+$out }This session ends when its estimated cost reaches \$$BUDGET."
+  [ -n "$out" ] || { echo "No time or cost limit is set."; return; }
+  # With only a cost limit, don't ask for planning around what is left: the session may not see its own cost.
+  case "$1:${WALL_CAP:+time}" in
+    impl:time) out="$out Commit finished work before the limit. If the rest won't fit, stop with the stop line and name what is left." ;;
+    impl:) out="$out Commit finished work as you go." ;;
+    validate:time) out="$out Don't shorten a gate to fit. Start submitting only if there is room to finish it; otherwise stop as uncertain." ;;
+    validate:) out="$out Don't shorten a gate to fit." ;;
+  esac
+  echo "$out"
+}
+# clock <epoch>: BSD date, then GNU date
+clock() { date -r "$1" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date -d "@$1" '+%Y-%m-%d %H:%M:%S %Z'; }
+
 # run <log> <impl|validate> <prompt>  -> prints the session's last AUTO_RESULT line (or a synthesized one)
 run() {
   local log="$1" kind="$2" prompt="$3" deny pid t0 capped=0
   if [ "$kind" = impl ]; then deny=("${DENY_IMPL[@]}"); else deny=("${DENY_COMMON[@]}"); fi
   t0="$(date +%s)"
+  prompt="$prompt"$'\n\n'"$(limits "$kind" "$t0")"
   if [ -n "$WALL_CAP" ]; then
     # Own process group, so build tools and background shells die with the session.
     set -m; (cd "$ROOT" && exec "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" & pid=$!; set +m
@@ -99,7 +118,18 @@ run() {
     local sub; sub="$(jq -r '.subtype // ""' "$log.json" 2>/dev/null)"
     [[ "$sub" == error_max_* ]] && { echo "AUTO_RESULT: stop reason=cap ${sub#error_max_}"; return; }
   fi
-  grep -o 'AUTO_RESULT: .*' "$log" | tail -1 || true
+  # When a background task opens another turn, .result holds only the last turn and earlier answers go to .earlier_results.
+  # An earlier stop counts. An earlier ok does not: the last turn may have reported a failure, and ok leads to a merge.
+  local last early=""
+  last="$(grep -o 'AUTO_RESULT: .*' "$log" | tail -1 || true)"
+  if [ -z "$last" ]; then
+    early="$(jq -r '.earlier_results[]?' "$log.json" 2>/dev/null | grep -o 'AUTO_RESULT: .*' | tail -1 || true)"
+    case "$early" in
+      "AUTO_RESULT: stop"*) last="$early" ;;
+      "AUTO_RESULT: ok"*) last="AUTO_RESULT: stop reason=result line missing from the last turn (earlier: ${early#AUTO_RESULT: }); check $log.json" ;;
+    esac
+  fi
+  [ -z "$last" ] || echo "$last"
 }
 # One tab-separated line per session: tokens (sum over models, subagents included), turns, wall time.
 session_metric() {

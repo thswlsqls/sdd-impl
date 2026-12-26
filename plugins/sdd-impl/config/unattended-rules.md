@@ -23,3 +23,4 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 ## Both
 - When stopping, the last line must be exactly: `AUTO_RESULT: stop reason=<one-line reason>`
 - Never merge a PR, push to the default branch, or force push (except validate C-0's `--force-with-lease=<branch>:<sha>` form).
+- Before the last line, finish or stop the background commands you started. If another turn opens after it, end that turn with an up-to-date `AUTO_RESULT` line too.
