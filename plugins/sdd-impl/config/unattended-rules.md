@@ -26,3 +26,4 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
   - `env: ` when the cause is the environment and would hit every task (Docker, a tool, port, disk, network, login): the queue ends;
   - `depends: ` when this task needs a task that is not merged: name that task.
 - Never merge a PR, push to the default branch, or force push (except validate C-0's `--force-with-lease=<branch>:<sha>` form).
+- Before the last line, finish or stop the background commands you started. If another turn opens after it, end that turn with an up-to-date `AUTO_RESULT` line too.

@@ -16,6 +16,7 @@
 #   SDD_IMPL_VALIDATE_NOTE="<text>" passed to the first validate session (e.g. a person's call on a scan finding)
 #   SDD_IMPL_RESUME_RUN=<run dir>   skip the first impl and validate that run (after an environment stop)
 #   SDD_IMPL_RESUME_PR=<number>     with RESUME_RUN: skip validate too and wait for that PR
+#   These four apply to the first task only; what it does not use is dropped, not passed to the next task.
 # Session settings come from the config "queue" block; empty model/effort means your normal Claude Code settings.
 set -euo pipefail
 
@@ -42,6 +43,7 @@ REQUIRED_CHECKS="$(jq -c '.queue.required_checks // []' "$CONFIG")"
 PERM="$(cfg .queue.permission_mode)"; PERM="${PERM:-bypassPermissions}"
 MODEL="$(cfg .queue.model)"; EFFORT="$(cfg .queue.effort)"; BUDGET="$(cfg .queue.budget_usd)"
 WALL_CAP="$(cfg .queue.wall_cap_sec)"; MAX_SLICES="$(cfg .queue.max_slices)"; MAX_SLICES="${MAX_SLICES:-8}"
+[[ -z "$WALL_CAP" || "$WALL_CAP" =~ ^[1-9][0-9]*$ ]] || { echo "queue.wall_cap_sec must be whole seconds such as 21600, or empty for no limit (got: $WALL_CAP)" >&2; exit 1; }
 case "$MERGE_MODE" in manual|auto) ;; *) echo "queue.merge must be manual or auto" >&2; exit 1 ;; esac
 [ "$MERGE_MODE" = manual ] || jq -e '.queue.required_checks | type == "array" and length > 0' "$CONFIG" >/dev/null \
   || { echo "queue.merge=auto needs queue.required_checks: name the CI checks that must be SUCCESS" >&2; exit 1; }
@@ -90,11 +92,30 @@ DENY_COMMON+=("Bash(git push origin $DEFAULT_BRANCH*)" "Bash(git push origin HEA
 # The implementation session never opens issues/PRs and never stages everything.
 DENY_IMPL=("${DENY_COMMON[@]}" "Bash(gh issue create *)" "Bash(gh pr create *)" "Bash(git -C * add -A*)" "Bash(git -C * add .)")
 
+# limits <impl|validate> <start epoch>  -> what to tell the session about its limits; names only the ones that are set
+limits() {
+  local out=""
+  [ -z "$WALL_CAP" ] || out="This session started at $(clock "$2") and is stopped at $(clock "$(($2 + WALL_CAP))"), whatever state it is in. Check the time with date."
+  [ -z "$BUDGET" ] || out="${out:+$out }This session ends when its estimated cost reaches \$$BUDGET."
+  [ -n "$out" ] || { echo "No time or cost limit is set."; return; }
+  # With only a cost limit, don't ask for planning around what is left: the session may not see its own cost.
+  case "$1:${WALL_CAP:+time}" in
+    impl:time) out="$out Commit finished work before the limit. If the rest won't fit, stop with the stop line and name what is left." ;;
+    impl:) out="$out Commit finished work as you go." ;;
+    validate:time) out="$out Don't shorten a gate to fit. Start submitting only if there is room to finish it; otherwise stop as uncertain." ;;
+    validate:) out="$out Don't shorten a gate to fit." ;;
+  esac
+  echo "$out"
+}
+# clock <epoch>: BSD date, then GNU date
+clock() { date -r "$1" '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date -d "@$1" '+%Y-%m-%d %H:%M:%S %Z'; }
+
 # run <log> <impl|validate> <prompt>  -> prints the session's last AUTO_RESULT line (or a synthesized one)
 run() {
   local log="$1" kind="$2" prompt="$3" deny pid t0 capped=0
   if [ "$kind" = impl ]; then deny=("${DENY_IMPL[@]}"); else deny=("${DENY_COMMON[@]}"); fi
   t0="$(date +%s)"
+  prompt="$prompt"$'\n\n'"$(limits "$kind" "$t0")"
   if [ -n "$WALL_CAP" ]; then
     # Own process group, so build tools and background shells die with the session.
     set -m; (cd "$ROOT" && exec "${CLAUDE[@]}" --disallowedTools "${deny[@]}" --output-format json "$prompt" </dev/null) >"$log.json" 2>"$log.err" & pid=$!; set +m
@@ -117,7 +138,18 @@ run() {
     local sub; sub="$(jq -r '.subtype // ""' "$log.json" 2>/dev/null)"
     [[ "$sub" == error_max_* ]] && { echo "AUTO_RESULT: stop reason=cap ${sub#error_max_}"; return; }
   fi
-  grep -o 'AUTO_RESULT: .*' "$log" | tail -1 || true
+  # When a background task opens another turn, .result holds only the last turn and earlier answers go to .earlier_results.
+  # An earlier stop counts. An earlier ok does not: the last turn may have reported a failure, and ok leads to a merge.
+  local last early=""
+  last="$(grep -o 'AUTO_RESULT: .*' "$log" | tail -1 || true)"
+  if [ -z "$last" ]; then
+    early="$(jq -r '.earlier_results[]?' "$log.json" 2>/dev/null | grep -o 'AUTO_RESULT: .*' | tail -1 || true)"
+    case "$early" in
+      "AUTO_RESULT: stop"*) last="$early" ;;
+      "AUTO_RESULT: ok"*) last="AUTO_RESULT: stop reason=result line missing from the last turn (earlier: ${early#AUTO_RESULT: }); check $log.json" ;;
+    esac
+  fi
+  [ -z "$last" ] || echo "$last"
 }
 # One tab-separated line per session: tokens (sum over models, subagents included), turns, wall time.
 session_metric() {
@@ -249,9 +281,15 @@ ME="$(gh api user -q .login 2>/dev/null)" || { echo "gh is not logged in (gh aut
 if [ "$(cfg .queue.require_docker)" = true ]; then docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }; fi
 say "start: $* (repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
 
-ALL="$*"
+ALL="$*"; FIRST=1
 for t in "$@"; do
   shift; REST="$*"
+  # A person wrote these for the first task. If it ended before using one, the next task must not get it.
+  if [ "$FIRST" = 1 ]; then FIRST=0; else
+    for v in SDD_IMPL_IMPL_NOTE SDD_IMPL_VALIDATE_NOTE SDD_IMPL_RESUME_RUN SDD_IMPL_RESUME_PR; do
+      [ -z "${!v:-}" ] || { say "$v was not used by the first task, dropped"; unset "$v"; }
+    done
+  fi
   # "10+11" -> task=10+11, modules = union of each prompt's modules, type = first prompt's type
   nums=(); mods=""; typ=""
   for x in ${t//+/ }; do
