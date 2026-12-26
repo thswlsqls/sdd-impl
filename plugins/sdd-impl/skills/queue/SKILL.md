@@ -16,7 +16,7 @@ Each session gets this plugin's skills plus the unattended rules in `${CLAUDE_PL
 1. `ROOT` = `git rev-parse --show-toplevel`. Config `ROOT/.sdd-impl/config.json` must exist (else point to `/sdd-impl:init`).
 2. Each task number needs a prompt file with a `/sdd-impl:impl task=` run line (from `/sdd-impl:spec`). List any that are missing and stop.
 3. Show the user what will happen, from the config `queue` block:
-   - merge mode (`manual` waits for a person to merge each PR; `auto` merges on green required checks, pinned to the checked head commit),
+   - merge mode (`manual` waits for a person to merge each PR; `auto` merges on green required checks, pinned to the commit validate checked; it needs `queue.required_checks`, and leaves PRs that touch `.github/` or `sensitive_areas` to a person),
    - permission mode for headless sessions and that the queue blocks merge, force push, default-branch push, and wakeup/monitor tools,
    - model/effort (empty = the user's normal Claude Code settings),
    - cleanup (`queue.cleanup_merged`, default true): after each merge the slice's worktree, local branch, and remote branch are removed when they are still at the merged head,
@@ -35,7 +35,8 @@ The script prints its log folder first (`.sdd-impl/output/_queue/<timestamp>/`, 
 Report that folder and how to stop the queue (kill the script's process; running sessions end with it).
 
 ## When it ends
-Read the last lines of `summary.log`. On `STOP`, quote the reason and say what the user can do:
+Read `summary.log`. A stopped task does not end the queue: the next tasks still run, unless there was a usage limit, an environment problem, or two stops in a row. The last lines list the tasks that `stopped` and were `not run`.
+For each `STOP`, quote the reason and say what the user can do:
 - a session asked a question or a gate failed → answer it in the task/prompt files, then re-run from that task number;
 - validate INVALID → `SDD_IMPL_IMPL_NOTE="<evidence>" sdd-impl-queue <same task>` passes the evidence to the next implementation session;
 - environment (Docker, ports, timeouts) → fix and re-run; `SDD_IMPL_RESUME_RUN=<run dir>` restarts from validate without re-implementing.

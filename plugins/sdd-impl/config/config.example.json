@@ -71,7 +71,7 @@
     ".claude/",
     ".sdd-impl/"
   ],
-  "$sensitive_areas": "Do not change unless the spec explicitly asks. .sdd-impl/ is pipeline state and never goes on a work branch.",
+  "$sensitive_areas": "Do not change unless the spec explicitly asks. .sdd-impl/ is pipeline state and never goes on a work branch. Entries are globs matched on whole path parts at any depth (* also crosses /, ** may match nothing); queue.merge=auto leaves a PR that touches one to a person.",
 
   "review_budget": {
     "prod_lines": 400,
@@ -80,7 +80,7 @@
     "hard_prod_lines": 500,
     "max_files": 45,
     "test_lines": 600,
-    "test_paths": "(\\.test\\.|\\.spec\\.|/tests?/|__tests__|/fixtures/)",
+    "test_paths": "(\\.test\\.|\\.spec\\.|_test\\.go$|(^|/)tests?/|__tests__|(^|/)fixtures/)",
     "generated_paths": "(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|/generated/)",
     "$budget": "prod_lines is what a reviewer reads at once. plan_prod_lines = prod_lines / 1.25 because measured size usually comes out ~1.25× the estimate. Measured prod over hard_prod_lines stops the session."
   },
@@ -120,7 +120,7 @@
     "$merge": "manual = wait until a person merges the PR, then continue. auto = merge when every required check passes on the pinned head commit.",
     "merge_method": "merge",
     "required_checks": [],
-    "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. Empty = every reported check must pass and at least one must exist.",
+    "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. auto does not start while this is empty.",
     "manual_wait_min": 1440,
     "cleanup_merged": true,
     "$cleanup_merged": "After a merge, remove the slice's worktree, local branch, and remote branch, but only when each is still at the merged PR head and the worktree is clean. false keeps them.",
