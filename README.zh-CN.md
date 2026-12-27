@@ -144,7 +144,12 @@ flowchart TD
   F -- 是 --> C{"固定 head 上的检查<br/>每个必需名称都是 SUCCESS"}
   C -- 否 --> STOP
   C -- 是 --> G["gh pr merge --match-head-commit"]
+  C -- "CI 没有结果，<br/>且设置了 queue.local_check" --> L{"在独立 worktree 中<br/>对固定 head 运行"}
+  L -- 失败 --> STOP
+  L -- 通过 --> G
 ```
+
+`queue.local_check` 是一条与 CI 做同样工作的命令。队列只在 CI 没有结果时运行它：仓库没有必需检查且没有失败的检查，或者必需检查因 GitHub 计费问题从未启动。只要有检查真正运行并失败，任务就会停止。与 validate 一样，这条命令会在你的机器上运行 PR 的代码。
 
 > [!IMPORTANT]
 > 禁用列表是防护措施，不是安全边界：按命令前缀拦截的规则可以被换一种写法的命令绕过。请在服务器端保护默认分支（禁止直接 push、必需检查，条件允许时要求审阅），并让会话使用的令牌无法向默认分支 push 或合并。
@@ -154,7 +159,7 @@ flowchart TD
 - Claude Code 2.1.332 或更高版本
 - `git`、`gh`（已登录）、`jq`、`bash`、`perl`
 - 设置了 `review.secrets_scan` 时需要 `gitleaks`（默认开启）
-- 一个 GitHub 仓库。使用 `queue.merge=auto` 时还需要必需的 CI 检查
+- 一个 GitHub 仓库。使用 `queue.merge=auto` 时还需要必需的 CI 检查，或一条 `queue.local_check` 命令
 
 ## 安装
 
@@ -195,7 +200,7 @@ claude plugin install sdd-impl@sdd-impl
 | `conventions`、`sensitive_areas` | 提交标题格式、语言、测试和 lint 规则；没有规格时不碰的路径 |
 | `review_budget`、`doc_limits` | 切片大小上限；issue、PR 和计划的篇幅上限 |
 | `verify`、`review` | 隔离环境命令和 e2e；按路径决定的代码审阅级别、密钥扫描 |
-| `queue` | 合并方式、必需检查、权限模式、可选的模型/effort 固定、各项上限 |
+| `queue` | 合并方式、必需检查、本地检查、权限模式、可选的模型/effort 固定、各项上限 |
 
 带注释的完整示例见 [config.example.json](plugins/sdd-impl/config/config.example.json)。以 `$` 开头的键是注释。
 

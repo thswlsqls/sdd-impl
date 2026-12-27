@@ -23,7 +23,7 @@ Start from `${CLAUDE_PLUGIN_ROOT}/config/config.example.json` and fill every val
 - `sensitive_areas`: root build config, CI, infra, lockfile-owning manifests, `.env*`, `.claude/`, `.sdd-impl/`.
 - `review_budget.test_paths`/`generated_paths` regexes that match this repo's layout. They run on paths relative to the repo root with no leading slash, so write `(^|/)tests/`, not `/tests/`.
 - `verify`: enable only when there is a local stack that can run isolated from the user's own (a project name or port override). Otherwise leave it disabled.
-- `queue.merge`: default `manual`. Suggest `auto` only if the repo has required CI checks.
+- `queue.merge`: default `manual`. Suggest `auto` only if the repo has required CI checks, or one command that does the same work for `queue.local_check`.
 Keep `$` comment keys short. Remove example entries that don't apply.
 
 ## 3. Confirm and write

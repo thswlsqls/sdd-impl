@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # sdd-impl-queue — run spec tasks back to back, unattended:
 #   for each task: headless /sdd-impl:impl -> fresh headless /sdd-impl:validate (submits the PR)
-#   -> wait for merge (queue.merge=manual: a person merges; auto: merge on green required checks, pinned to the checked head)
+#   -> wait for merge (queue.merge=manual: a person merges; auto: merge on green required checks, pinned to the checked head;
+#      queue.local_check stands in for CI that is missing or never started)
 #   -> next slice of the same task while slices are left -> next task.
 # Anything that does not end in a merge stops that task, and the queue goes on with the next one. The queue itself ends on a
 # usage limit, an environment problem, or two task stops in a row (a stop on an unmerged dependency, or on a PR that only a
@@ -30,6 +31,8 @@ RULES="$PLUGIN_ROOT/config/unattended-rules.md"
 for c in claude gh jq git; do command -v "$c" >/dev/null || { echo "$c not found" >&2; exit 1; }; done
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "run inside the target git repository" >&2; exit 1; }
 CONFIG="${SDD_IMPL_CONFIG:-$ROOT/.sdd-impl/config.json}"
+# A malformed commit must not pass as "no commit given": that would drop the pin.
+[[ -z "${SDD_IMPL_RESUME_PR:-}" || "$SDD_IMPL_RESUME_PR" =~ ^#?[0-9]+(@[0-9a-f]{40})?$ ]] || { echo "SDD_IMPL_RESUME_PR must be <number> or <number>@<full 40-character sha> (got: $SDD_IMPL_RESUME_PR)" >&2; exit 1; }
 [ -f "$CONFIG" ] || { echo "config not found: $CONFIG (run /sdd-impl:init)" >&2; exit 1; }
 cfg() { jq -r "$1 // empty" "$CONFIG"; }
 abs() { case "$1" in /*) echo "$1" ;; *) echo "$ROOT/$1" ;; esac; }
@@ -49,10 +52,16 @@ MODEL="$(cfg .queue.model)"; EFFORT="$(cfg .queue.effort)"; BUDGET="$(cfg .queue
 WALL_CAP="$(cfg .queue.wall_cap_sec)"; MAX_SLICES="$(cfg .queue.max_slices)"; MAX_SLICES="${MAX_SLICES:-8}"
 [[ -z "$WALL_CAP" || "$WALL_CAP" =~ ^[1-9][0-9]*$ ]] || { echo "queue.wall_cap_sec must be whole seconds such as 21600, or empty for no limit (got: $WALL_CAP)" >&2; exit 1; }
 case "$MERGE_MODE" in manual|auto) ;; *) echo "queue.merge must be manual or auto" >&2; exit 1 ;; esac
-[ "$MERGE_MODE" = manual ] || jq -e '.queue.required_checks | type == "array" and length > 0' "$CONFIG" >/dev/null \
-  || { echo "queue.merge=auto needs queue.required_checks: name the CI checks that must be SUCCESS" >&2; exit 1; }
 # Read once at the start, so a session that edits the config cannot loosen the gate of a running queue.
+LOCAL_CHECK="$(cfg .queue.local_check)"
+[ "$MERGE_MODE" = manual ] || jq -e '.queue.required_checks // [] | type == "array" and (length > 0 or $l != "")' --arg l "$LOCAL_CHECK" "$CONFIG" >/dev/null \
+  || { echo "queue.merge=auto needs queue.required_checks (the CI checks that must be SUCCESS), or queue.local_check in a repository without CI" >&2; exit 1; }
 SENSITIVE="$(jq -r '.sensitive_areas // [] | .[]' "$CONFIG")"
+# A PR must not pass by editing the check itself: script files named in the command count as sensitive.
+read -ra words <<<"${LOCAL_CHECK//$'\n'/ }"
+for w in ${words[@]+"${words[@]}"}; do [ ! -f "$ROOT/$w" ] || SENSITIVE="$SENSITIVE"$'\n'"$w"; done
+WT_DIR="$(cfg .paths.worktree_dir)"; [ -n "$WT_DIR" ] || WT_DIR='../{repo_name}-worktrees'; WT_DIR="$(abs "${WT_DIR//\{repo_name\}/$(basename "$ROOT")}")"
+CHECK_WT=""   # worktree of a local check that is running
 
 LOG="$OUT/_queue/$(date +%Y%m%d%H%M%S)"; mkdir -p "$LOG"
 echo "log: $LOG"
@@ -143,16 +152,22 @@ end_group() {
 stopped() {
   trap '' INT TERM HUP; kill -TERM "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true
   local g; g="$(cat "$LOG/.group" 2>/dev/null || true)"; rm -f "$LOG/.result" "$LOG/.group"
-  if [ -n "$g" ] && end_group "$g"; then say "stopped by a signal during task-$n; its session was ended (log $LOG)"
+  if [ -n "$CHECK_WT" ]; then
+    [ -z "$g" ] || end_group "$g" || true
+    git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || true
+    say "stopped by a signal during task-$n; its local check was ended (log $LOG)"
+  elif [ -n "$g" ] && end_group "$g"; then say "stopped by a signal during task-$n; its session was ended (log $LOG)"
   else say "stopped by a signal during task-$n, but its session may still be running: check for claude -p${g:+, process group $g} (log $LOG)"; fi
   exit 143
 }
 # session <log> <impl|validate> <prompt>  -> r = the result line from run().
-# bash holds a trap back until a foreground command ends, so run() goes to the background and this waits for it:
+session() { guard run "$@"; }
+# guard <function> <args>  -> r = what it printed.
+# bash holds a trap back until a foreground command ends, so the function goes to the background and this waits for it:
 # stopping the queue then stops the session at once. Otherwise it would go on and could still push or open a PR.
-session() {
+guard() {
   local job
-  (set +e; run "$@") >"$LOG/.result" & job=$!   # set +e: one failed read in run() must not lose the result
+  (set +e; "$@") >"$LOG/.result" & job=$!   # set +e: one failed read in run() must not lose the result
   trap "stopped $job" INT TERM HUP
   wait "$job" || true
   trap - INT TERM HUP
@@ -231,6 +246,66 @@ sensitive_path() {
   done
   return 1
 }
+# never_started <job id> <head>: 0 if GitHub never ran that job for a billing reason. The message alone is not proof, since a
+# job that ran can print any annotation; one that never started also has no steps. Any other answer counts as a real failure.
+never_started() {
+  [ "$(gh api "repos/$REPO_SLUG/actions/jobs/$1" --jq '"\(.head_sha) \(.conclusion) \(.steps | length)"' 2>/dev/null)" = "$2 failure 0" ] || return 1
+  gh api "repos/$REPO_SLUG/check-runs/$1/annotations" --jq '.[].message' 2>/dev/null \
+    | grep -Eq '^The job was not started because (recent account payments have failed|your account is locked due to a billing issue)'
+}
+# checks_verdict <head>  -> ok: the required checks are SUCCESS. local: CI gave no answer, so queue.local_check decides.
+# Anything else is the reason to refuse. A check that ran and failed always refuses.
+checks_verdict() {
+  local v id
+  # gh --jq has no --argjson, so pipe the JSON to jq.
+  v="$(gh pr view "$pr" -R "$REPO_SLUG" --json statusCheckRollup,headRefOid 2>/dev/null | jq -r --argjson req "$REQUIRED_CHECKS" --arg head "$1" --arg local "$LOCAL_CHECK" '
+    if .headRefOid != $head then "head-moved"
+    else [.statusCheckRollup[] | {n: (.name // .context), c: (.conclusion // .state), id: (((.detailsUrl // "") | capture("/job/(?<id>[0-9]+)$") | .id) // "")}] as $all
+      # Every check carrying a required name must be SUCCESS (a second, failing check with the same name blocks), and at least one must exist.
+      | [$req[] | . as $r | select(([$all[] | select(.n == $r)] | length) == 0)] as $missing
+      | [$req[] | . as $r | select(([$all[] | select(.n == $r)] | length) == 0 or ([$all[] | select(.n == $r and .c != "SUCCESS")] | length) > 0)] as $notgreen
+      | [$all[] | select(.c != "SUCCESS" and .c != "NEUTRAL" and .c != "SKIPPED")] as $bad
+      | if ($req | length) > 0 and ($all | length) == 0 then "no-checks"
+        elif ($req | length) > 0 and ($notgreen | length) == 0 then "ok"
+        elif ($req | length) > 0 and ($local == "" or ($missing | length) > 0 or ($bad | length) == 0) then "required-not-green:" + ($notgreen | join(","))
+        elif ($bad | length) == 0 then "local"
+        elif ([$bad[] | select(.id == "")] | length) > 0 then "not-green:" + ([$bad[].n] | join(","))
+        else "started? " + ([$bad[].id] | join(" ")) end
+    end' 2>/dev/null)" || v=""
+  if [[ "$v" == "started? "* ]]; then
+    for id in ${v#started? }; do never_started "$id" "$1" || { echo "a check ran and is not green (job $id)"; return; }; done
+    v=local
+  fi
+  echo "${v:-read-failed}"
+}
+# check_run <worktree> <log> <cap in seconds>  -> prints passed, or why it did not
+check_run() {
+  local pid t0 rc; t0="$(date +%s)"
+  set -m; (cd "$1" && exec bash -c "$LOCAL_CHECK" </dev/null) >"$2" 2>&1 & pid=$!; set +m
+  echo "$pid" >"$LOG/.group"
+  while kill -0 "$pid" 2>/dev/null; do
+    [ $(( $(date +%s) - t0 )) -lt "$3" ] || { end_group "$pid" || true; echo "stopped after $3 s"; return; }
+    sleep 2
+  done
+  wait "$pid"; rc=$?; end_group "$pid" 2>/dev/null || true   # background commands it left behind
+  [ "$rc" = 0 ] && echo passed || echo "failed with exit code $rc"
+}
+# local_check <head>: run queue.local_check on that commit in a worktree of its own, so neither the main checkout nor the
+# slice's worktree can change the result
+local_check() {
+  local r="" log="$LOG/$n-$i-local-check.log" t0; t0="$(date +%s)"
+  CHECK_WT="$WT_DIR/local-check-${1:0:12}"
+  git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || true   # left by a queue that was killed
+  if ! { git -C "$ROOT" fetch -q origin "$1" && git -C "$ROOT" fetch -q origin "$DEFAULT_BRANCH" && git -C "$ROOT" worktree add -q --detach "$CHECK_WT" "$1"; } >"$log" 2>&1; then
+    CHECK_WT=""; why="local check could not check out ${1:0:7} (log $log)"; return 1
+  fi
+  say "task-$n PR #$pr has no CI result; running queue.local_check on ${1:0:7}"
+  guard check_run "$CHECK_WT" "$log" "${WALL_CAP:-7200}"
+  git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || say "task-$n could not remove $CHECK_WT"
+  CHECK_WT=""
+  [ "$r" = passed ] || { why="local check ${r:-ended without a result} (log $log)"; return 1; }
+  say "task-$n local check passed on ${1:0:7} in $(( $(date +%s) - t0 )) s"
+}
 # auto: wait for checks, then merge only if the required checks are SUCCESS on the same head, pinned with --match-head-commit.
 # $checked is the commit validate reported; empty only when a person named the PR with SDD_IMPL_RESUME_PR and no commit.
 auto_merge() {
@@ -251,22 +326,22 @@ auto_merge() {
   # After this, the check verdict re-reads the head and the merge is pinned with --match-head-commit.
   [ "$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" = "$head" ] \
     || { RESUME=""; why="PR #$pr head moved while its file list was read; auto merge refused"; return 1; }
+  # Right after a PR opens, its checks may not be attached yet: give the required ones up to 5 minutes to show up.
+  local w=0 by="checks green"
+  while [ "$w" -lt 300 ] && ! gh pr view "$pr" -R "$REPO_SLUG" --json statusCheckRollup 2>/dev/null | jq -e --argjson req "$REQUIRED_CHECKS" '$req - [.statusCheckRollup[] | .name // .context] == []' >/dev/null 2>&1; do
+    sleep 10; w=$((w + 10))
+  done
   gh pr checks "$pr" -R "$REPO_SLUG" --watch --interval 30 >/dev/null 2>&1 || true
-  # gh --jq has no --argjson, so pipe the JSON to jq.
-  bad="$(gh pr view "$pr" -R "$REPO_SLUG" --json statusCheckRollup,headRefOid 2>/dev/null | jq -r --argjson req "$REQUIRED_CHECKS" --arg head "$head" '
-    if .headRefOid != $head then "head-moved"
-    else [.statusCheckRollup[] | {n: (.name // .context), c: (.conclusion // .state)}] as $all
-      | if ($all | length) == 0 then "no-checks"
-        else
-          # Every check carrying a required name must be SUCCESS (a second, failing check with the same name blocks), and at least one must exist.
-          ([$req[] | . as $r | [$all[] | select(.n == $r)] as $same
-            | select(($same | length) == 0 or ([$same[] | select(.c != "SUCCESS")] | length) > 0)] | if length > 0 then "required-not-green:" + join(",") else "ok" end)
-        end
-    end' 2>/dev/null || echo read-failed)"
+  bad="$(checks_verdict "$head")"
+  if [ "$bad" = local ]; then
+    local_check "$head" || return 1
+    # That took a while: a check may have reported or the head may have moved since.
+    bad="$(checks_verdict "$head")"; [ "$bad" != local ] || { bad=ok; by="local check passed"; }
+  fi
   [ "$bad" != head-moved ] || RESUME=""
   [ "$bad" = ok ] || { why="$bad"; return 1; }
   gh pr merge "$pr" -R "$REPO_SLUG" "--$MERGE_METHOD" --match-head-commit "$head" >/dev/null 2>&1 || [ "$(pr_state)" = MERGED ] || { why="gh pr merge failed"; return 1; }
-  say "task-$n PR #$pr checks green on ${head:0:7}, merged (pinned to that commit)"
+  say "task-$n PR #$pr $by on ${head:0:7}, merged (pinned to that commit)"
 }
 # The PR number comes from model output, so check it is this run's PR before waiting on or merging it:
 # head branch = the branch in this run's PR draft, base = default branch, author = the gh login running the queue, state OPEN.

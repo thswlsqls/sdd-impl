@@ -144,7 +144,12 @@ flowchart TD
   F -- yes --> C{"Checks on the pinned head<br/>every required name SUCCESS"}
   C -- no --> STOP
   C -- yes --> G["gh pr merge --match-head-commit"]
+  C -- "CI gave no result,<br/>queue.local_check is set" --> L{"Run it on the pinned head<br/>in its own worktree"}
+  L -- fails --> STOP
+  L -- passes --> G
 ```
+
+`queue.local_check` is one command that does what your CI does. The queue runs it only when CI gave no result: the repository requires no checks and none failed, or the required checks never started because of a GitHub billing problem. A check that ran and failed always stops the task. The command runs the PR's code on your machine, as validate already does.
 
 > [!IMPORTANT]
 > The deny list is a guard, not a security boundary: a prefix rule can be sidestepped by a differently shaped command. Protect the default branch on the server (no direct pushes, required checks, reviews where you can), and give the sessions a token that cannot push to or merge into it.
@@ -154,7 +159,7 @@ flowchart TD
 - Claude Code 2.1.332 or later
 - `git`, `gh` (logged in), `jq`, `bash`, `perl`
 - `gitleaks` when `review.secrets_scan` is set (on by default)
-- A GitHub repository. `queue.merge=auto` also needs required CI checks
+- A GitHub repository. `queue.merge=auto` also needs required CI checks, or a `queue.local_check` command
 
 ## Installation
 
@@ -195,7 +200,7 @@ Plugin option `worktree_root` (optional) sets where worktrees go on your machine
 | `conventions`, `sensitive_areas` | Commit title format, languages, test and lint rules; paths not to touch without a spec |
 | `review_budget`, `doc_limits` | Slice size limits; issue, PR, and plan length limits |
 | `verify`, `review` | Isolated stack commands and e2e; code review level by path, secrets scan |
-| `queue` | Merge mode, required checks, permission mode, optional model/effort pin, caps |
+| `queue` | Merge mode, required checks, local check, permission mode, optional model/effort pin, caps |
 
 The full example with comments is [config.example.json](plugins/sdd-impl/config/config.example.json). Keys starting with `$` are comments.
 

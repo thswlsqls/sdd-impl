@@ -117,10 +117,12 @@
 
   "queue": {
     "merge": "manual",
-    "$merge": "manual = wait until a person merges the PR, then continue. auto = merge when every required check passes on the pinned head commit.",
+    "$merge": "manual = wait until a person merges the PR, then continue. auto = merge when every required check passes on the pinned head commit, or local_check where CI gave no result.",
     "merge_method": "merge",
     "required_checks": [],
-    "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. auto does not start while this is empty.",
+    "$required_checks": "Check names that must be SUCCESS on the head commit for auto merge. auto does not start while this and local_check are both empty.",
+    "local_check": "",
+    "$local_check": "A command that does what your CI does, run by merge=auto when CI gave no result: required_checks is empty and no check failed, or the required checks never started because of a GitHub billing problem. It runs at the root of a fresh worktree of the PR's head commit and must exit 0. A check that ran and failed is never replaced. Stopped after wall_cap_sec, or 2 hours when that is empty. List the scripts it uses in sensitive_areas, so a PR cannot pass by editing them (files named in the command itself are covered).",
     "manual_wait_min": 1440,
     "cleanup_merged": true,
     "$cleanup_merged": "After a merge, remove the slice's worktree, local branch, and remote branch, but only when each is still at the merged PR head and the worktree is clean. false keeps them.",
