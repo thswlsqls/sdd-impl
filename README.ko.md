@@ -144,7 +144,12 @@ flowchart TD
   F -- 예 --> C{"고정한 head의 검사<br/>필수 이름이 모두 SUCCESS"}
   C -- 아니오 --> STOP
   C -- 예 --> G["gh pr merge --match-head-commit"]
+  C -- "CI 결과가 없고<br/>queue.local_check가 있음" --> L{"고정한 head에서<br/>따로 만든 worktree로 실행"}
+  L -- 실패 --> STOP
+  L -- 통과 --> G
 ```
+
+`queue.local_check`에는 CI와 같은 일을 하는 명령 하나를 적습니다. 큐는 CI 결과가 없을 때만 이 명령을 돌립니다. 필수 검사가 없는 저장소에서 실패한 검사도 없을 때, 또는 GitHub 결제 문제로 필수 검사가 시작되지 못했을 때입니다. 실제로 돌아서 실패한 검사가 있으면 항상 task를 멈춥니다. 이 명령은 validate와 마찬가지로 PR의 코드를 내 컴퓨터에서 실행합니다.
 
 > [!IMPORTANT]
 > 금지 목록은 보안 경계가 아니라 안전장치입니다. 명령 접두어로 막는 규칙이라 다른 모양의 명령으로 돌아갈 수 있습니다. 기본 브랜치에 서버 쪽 보호(직접 push 금지, 필수 검사, 가능하면 리뷰)를 걸고, 세션이 쓰는 토큰은 기본 브랜치에 push하거나 머지할 수 없는 권한으로 두세요.
@@ -154,7 +159,7 @@ flowchart TD
 - Claude Code 2.1.332 이상
 - `git`, `gh`(로그인), `jq`, `bash`, `perl`
 - `review.secrets_scan`을 쓰면 `gitleaks`(기본으로 켜져 있음)
-- GitHub 저장소. `queue.merge=auto`를 쓰려면 필수 CI 검사도 있어야 합니다
+- GitHub 저장소. `queue.merge=auto`를 쓰려면 필수 CI 검사나 `queue.local_check` 명령도 있어야 합니다
 
 ## 설치
 
@@ -195,7 +200,7 @@ claude plugin install sdd-impl@sdd-impl
 | `conventions`, `sensitive_areas` | 커밋 제목 형식, 언어, 시험·린트 규칙, 스펙 없이 건드리지 않는 경로 |
 | `review_budget`, `doc_limits` | 조각 크기 상한, 이슈·PR·계획 분량 상한 |
 | `verify`, `review` | 격리 스택 명령과 e2e, 경로별 코드 리뷰 수준, 비밀값 검사 |
-| `queue` | 머지 방식, 필수 검사, 권한 모드, 선택적 모델·effort 고정, 상한 |
+| `queue` | 머지 방식, 필수 검사, 로컬 검사, 권한 모드, 선택적 모델·effort 고정, 상한 |
 
 설명이 달린 전체 예시는 [config.example.json](plugins/sdd-impl/config/config.example.json)에 있습니다. `$`로 시작하는 키는 설명입니다.
 
