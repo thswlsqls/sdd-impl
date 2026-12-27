@@ -4,6 +4,7 @@
 #   -> wait for merge (queue.merge=manual: a person merges; auto: merge on green required checks, pinned to the checked head;
 #      queue.local_check stands in for CI that is missing or never started)
 #   -> next slice of the same task while slices are left -> next task.
+# validate INVALID (a proven defect): once per slice, a new impl session gets the evidence and a new validate session checks the fix.
 # Anything that does not end in a merge stops that task, and the queue goes on with the next one. The queue itself ends on a
 # usage limit, an environment problem, or two task stops in a row (a stop on an unmerged dependency, or on a PR that only a
 # person may merge, does not count). Under a stop that can be picked up midway, a "resume:" line gives the command.
@@ -57,9 +58,6 @@ LOCAL_CHECK="$(cfg .queue.local_check)"
 [ "$MERGE_MODE" = manual ] || jq -e '.queue.required_checks // [] | type == "array" and (length > 0 or $l != "")' --arg l "$LOCAL_CHECK" "$CONFIG" >/dev/null \
   || { echo "queue.merge=auto needs queue.required_checks (the CI checks that must be SUCCESS), or queue.local_check in a repository without CI" >&2; exit 1; }
 SENSITIVE="$(jq -r '.sensitive_areas // [] | .[]' "$CONFIG")"
-# A PR must not pass by editing the check itself: script files named in the command count as sensitive.
-read -ra words <<<"${LOCAL_CHECK//$'\n'/ }"
-for w in ${words[@]+"${words[@]}"}; do [ ! -f "$ROOT/$w" ] || SENSITIVE="$SENSITIVE"$'\n'"$w"; done
 WT_DIR="$(cfg .paths.worktree_dir)"; [ -n "$WT_DIR" ] || WT_DIR='../{repo_name}-worktrees'; WT_DIR="$(abs "${WT_DIR//\{repo_name\}/$(basename "$ROOT")}")"
 CHECK_WT=""   # worktree of a local check that is running
 
@@ -212,7 +210,7 @@ run() {
   if [ -z "$last" ]; then
     early="$(jq -r '.earlier_results[]?' "$log.json" 2>/dev/null | grep -o 'AUTO_RESULT: .*' | tail -1 || true)"
     case "$early" in
-      "AUTO_RESULT: stop"*) last="$early" ;;
+      "AUTO_RESULT: stop"*|"AUTO_RESULT: invalid"*) last="$early" ;;
       "AUTO_RESULT: ok"*) last="AUTO_RESULT: stop reason=result line missing from the last turn (earlier: ${early#AUTO_RESULT: }); check $log.json" ;;
     esac
   fi
@@ -290,6 +288,17 @@ check_run() {
   wait "$pid"; rc=$?; end_group "$pid" 2>/dev/null || true   # background commands it left behind
   [ "$rc" = 0 ] && echo passed || echo "failed with exit code $rc"
 }
+# First changed path (stdin) whose file name appears in queue.local_check: a PR must not pass by editing the check itself.
+# Names are compared, not paths, so quotes, "cd dir &&" and "./" don't hide a script. It may refuse too much, never too little,
+# for files the command names; the ones it reaches indirectly belong in sensitive_areas.
+in_local_check() {
+  local f cmd name; cmd=" $(printf %s "$LOCAL_CHECK" | LC_ALL=C tr -c 'A-Za-z0-9_.-' ' ') "
+  while IFS= read -r f; do
+    name="$(printf %s "${f##*/}" | LC_ALL=C tr -c 'A-Za-z0-9_.-' ' ')"
+    [ -z "$name" ] || [[ "$cmd" != *" $name "* ]] || { echo "$f"; return 0; }
+  done
+  return 1
+}
 # local_check <head>: run queue.local_check on that commit in a worktree of its own, so neither the main checkout nor the
 # slice's worktree can change the result
 local_check() {
@@ -334,6 +343,9 @@ auto_merge() {
   gh pr checks "$pr" -R "$REPO_SLUG" --watch --interval 30 >/dev/null 2>&1 || true
   bad="$(checks_verdict "$head")"
   if [ "$bad" = local ]; then
+    if hit="$(in_local_check <<<"$files")"; then
+      RESUME=""; why="$SENSITIVE_WHY, $hit is part of queue.local_check (auto merge refused; merge it yourself, then run this task again)"; return 1
+    fi
     local_check "$head" || return 1
     # That took a while: a check may have reported or the head may have moved since.
     bad="$(checks_verdict "$head")"; [ "$bad" != local ] || { bad=ok; by="local check passed"; }
@@ -445,13 +457,16 @@ for t in "$@"; do
   fi
   resolve "$t" || { stop_task "$n" "$why"; continue; }
 
-  i=0
+  i=0; slices=0; inv=""; unote=""; vnote=""   # i numbers the session logs; inv = the INVALID evidence this slice is being fixed for
   while :; do
-    RESUME=""; i=$((i+1)); [ "$i" -le "$MAX_SLICES" ] || { stop_task "$n" "more slices than queue.max_slices=$MAX_SLICES"; continue 2; }
+    RESUME=""; i=$((i+1)); [ -n "$inv" ] || slices=$((slices+1)); [ "$slices" -le "$MAX_SLICES" ] || { stop_task "$n" "more slices than queue.max_slices=$MAX_SLICES"; continue 2; }
     if [ -n "${SDD_IMPL_RESUME_RUN:-}" ]; then
       r="AUTO_RESULT: ok run=$SDD_IMPL_RESUME_RUN"; SDD_IMPL_RESUME_RUN=""; say "task-$n impl skipped (SDD_IMPL_RESUME_RUN)"
     else
-      note=""; [ -n "${SDD_IMPL_IMPL_NOTE:-}" ] && { note=$'\n\n'"Evidence from the user to fix on this slice: $SDD_IMPL_IMPL_NOTE"; RESUME="SDD_IMPL_IMPL_NOTE=$(quote "$SDD_IMPL_IMPL_NOTE")"; SDD_IMPL_IMPL_NOTE=""; }
+      note=""; [ -z "${SDD_IMPL_IMPL_NOTE:-}" ] || { unote="$SDD_IMPL_IMPL_NOTE"; SDD_IMPL_IMPL_NOTE=""; }
+      [ -z "$unote" ] || note=$'\n\n'"Evidence from the user to fix on this slice: $unote"
+      [ -z "$inv" ] || note="$note"$'\n\n'"Validate found this slice INVALID (run $prev). Fix this evidence on the same slice: $inv"$'\n'"Validate's full report: $invlog${unote:+$'\n'"The user's evidence above went to the last run too; what it asks still holds, but it may be fixed already."}"
+      [ -z "$unote$inv" ] || RESUME="SDD_IMPL_IMPL_NOTE=$(quote "$unote${unote:+${inv:+ | }}$inv")"
       say "task-$n impl (#$i): $args"
       [ -z "$STOPPED" ] || note="$note"$'\n\n'"Tasks stopped earlier in this queue, not merged: $STOPPED. If this task needs any of them, declared or not, stop with \`depends:\`."
       session "$LOG/$n-$i-impl.log" impl "/sdd-impl:impl $args$note"
@@ -461,19 +476,33 @@ for t in "$@"; do
     [[ "$r" == "AUTO_RESULT: ok run="* ]] || { stop_task "$n" "impl ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-impl.log)"; continue 2; }
     rundir="${r#AUTO_RESULT: ok run=}"; left="unknown"   # a resumed run doesn't say: the next impl session reads the plan and answers "ok done" if none is left
     if [[ "$rundir" == *" slices_left="* ]]; then left="${rundir##* slices_left=}"; left="${left//[^0-9]/}"; rundir="${rundir%% slices_left=*}"; fi
-    left="${left:-unknown}"; RESUME="SDD_IMPL_RESUME_RUN=$(quote "$rundir")"
+    left="${left:-unknown}"
+    # A fix always leaves a new run folder. The same one means nothing was fixed, and a second look could let the defect through.
+    [ -z "$inv" ] || [ "$(basename "${rundir%-}")" != "$prev" ] || { stop_task "$n" "impl did not fix the INVALID evidence: it returned the same run, $prev (log $LOG/$n-$i-impl.log)"; continue 2; }
+    RESUME="SDD_IMPL_RESUME_RUN=$(quote "$rundir")"
 
     byhand=0
     if [ -n "${SDD_IMPL_RESUME_PR:-}" ]; then
       r="AUTO_RESULT: ok pr=${SDD_IMPL_RESUME_PR/@/ head=}"; byhand=1; SDD_IMPL_RESUME_PR=""; say "task-$n validate skipped (SDD_IMPL_RESUME_PR)"
     else
-      vnote=""; [ -n "${SDD_IMPL_VALIDATE_NOTE:-}" ] && { vnote=$'\n\n'"User's call for this run: $SDD_IMPL_VALIDATE_NOTE"; SDD_IMPL_VALIDATE_NOTE=""; }
+      [ -n "${SDD_IMPL_VALIDATE_NOTE:-}" ] && { vnote=$'\n\n'"User's call for this run: $SDD_IMPL_VALIDATE_NOTE"; SDD_IMPL_VALIDATE_NOTE=""; }
+      note=""; [ -z "$inv" ] || note=$'\n\n'"The last validate of this slice (run $prev) was INVALID: $inv"$'\n'"Check that this is fixed, then run every gate as usual."
       say "task-$n validate: $rundir"
-      session "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote"
+      session "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote$note"
     fi
     [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
-    # The same run would only be INVALID again: that one goes back to impl with the evidence.
-    case "$r" in "AUTO_RESULT: stop reason=env:"*) ;; "AUTO_RESULT: stop reason="*INVALID*) RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: stop reason=}")" ;; esac
+    # The same run would only be INVALID again: that one goes back to impl with the evidence. Only the exact line is fixed
+    # automatically; a stop that mentions INVALID may be anything, so a person decides.
+    case "$r" in
+      "AUTO_RESULT: invalid reason="*)
+        if [ -z "$inv" ]; then
+          inv="${r#AUTO_RESULT: invalid reason=}"; prev="$(basename "${rundir%-}")"; invlog="$LOG/$n-$i-validate.log"
+          say "task-$n INVALID, fixing it once: $inv"; continue
+        fi
+        RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: invalid reason=}")"; r="$r (second INVALID on this slice)" ;;
+      "AUTO_RESULT: stop reason=env:"*) ;;
+      "AUTO_RESULT: stop reason="*INVALID*) RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: stop reason=}")" ;;
+    esac
     [[ "$r" =~ ^AUTO_RESULT:\ ok\ pr=#?([0-9]+)(\ head=([0-9a-f]{40}))? ]] && { pr="${BASH_REMATCH[1]}"; checked="${BASH_REMATCH[3]:-}"; } || { stop_task "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"; continue 2; }
     why=""
     pr_is_ours || { RESUME=""; stop_task "$n" "$why"; continue 2; }
@@ -482,7 +511,7 @@ for t in "$@"; do
     if [ "$MERGE_MODE" = auto ]; then auto_merge || { stop_task "$n" "PR #$pr not merged: $why"; continue 2; }
     else manual_wait || { stop_task "$n" "PR #$pr: $why"; continue 2; }; fi
     [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$MERGE_MODE" >>"$METRICS" || true
-    say "task-$n merged (PR #$pr), slices left $left"; IN_A_ROW=0
+    say "task-$n merged (PR #$pr), slices left $left"; IN_A_ROW=0; inv=""; unote=""; vnote=""
     cleanup_merged
     # The next impl run refreshes the slice table with gh, but after the last slice there is no next run: mark it here.
     for pf in "$OUT"/*/plan.md; do

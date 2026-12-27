@@ -52,7 +52,7 @@ Arguments: $ARGUMENTS
 Walk the slice table from the top. For slices with a PR number, refresh state with `gh pr view <pr> -R <project.repo> --json state -q .state`.
 - All merged → report "done" and end.
 - First unfinished slice has an open PR → report "s{i} waiting for merge" and end. Never start a slice before the previous one is on the default branch.
-- First unfinished slice is `pushed` (drafts only) → if the user passed validate's INVALID evidence, fix that evidence on this slice; otherwise point to `/sdd-impl:validate` and end.
+- First unfinished slice is `pushed` (drafts only) → if this run was given validate's INVALID evidence (by the user or the queue), fix that evidence on this slice; otherwise point to `/sdd-impl:validate` and end.
 - Otherwise do that slice. From the second slice on, read what earlier slices actually put on the default branch (names, signatures). If it differs from the plan, note it in PLAN and follow the code. If acceptance criteria must change, ask.
 - If the slice's branch or worktree exists, continue in it. If it belongs to other work, ask for another slug.
 
