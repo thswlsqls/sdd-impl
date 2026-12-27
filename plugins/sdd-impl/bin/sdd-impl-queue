@@ -4,7 +4,8 @@
 #   -> wait for merge (queue.merge=manual: a person merges; auto: merge on green required checks, pinned to the checked head)
 #   -> next slice of the same task while slices are left -> next task.
 # Anything that does not end in a merge stops that task, and the queue goes on with the next one. The queue itself ends on a
-# usage limit, an environment problem, or two task stops in a row (a stop on an unmerged dependency does not count).
+# usage limit, an environment problem, or two task stops in a row (a stop on an unmerged dependency, or on a PR that only a
+# person may merge, does not count). Under a stop that can be picked up midway, a "resume:" line gives the command.
 #
 #   sdd-impl-queue 01 02 03        # dependency order, not numeric order
 #   sdd-impl-queue 10+11 12        # '+' bundles tasks into one plan; impl cuts it into PR slices
@@ -15,7 +16,8 @@
 #   SDD_IMPL_IMPL_NOTE="<text>"     passed to the first impl session (e.g. validate's INVALID evidence)
 #   SDD_IMPL_VALIDATE_NOTE="<text>" passed to the first validate session (e.g. a person's call on a scan finding)
 #   SDD_IMPL_RESUME_RUN=<run dir>   skip the first impl and validate that run (after an environment stop)
-#   SDD_IMPL_RESUME_PR=<number>     with RESUME_RUN: skip validate too and wait for that PR
+#   SDD_IMPL_RESUME_PR=<number>     with RESUME_RUN: skip validate too and wait for that PR; <number>@<full sha> also
+#                                   refuses an auto merge if the PR is no longer at that commit
 #   These four apply to the first task only; what it does not use is dropped, not passed to the next task.
 # Session settings come from the config "queue" block; empty model/effort means your normal Claude Code settings.
 set -euo pipefail
@@ -59,12 +61,23 @@ say()  { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG/summary.log"; }
 export SDD_IMPL_REPORTS="$LOG/reports.tsv"
 say_reports() { if [ -s "$SDD_IMPL_REPORTS" ]; then say "reports: $(grep -c '' "$SDD_IMPL_REPORTS") ($SDD_IMPL_REPORTS)"; else say "reports: 0"; fi; }
 # stop ends the queue. stop_task gives up on one task; the caller then moves on with `continue 2`.
-stop() { say "STOP task-$1: $2"; finish "$1"; }
+stop() { say "STOP task-$1: $2"; say_resume "$1"; finish "$1"; }
 STOPPED=""; IN_A_ROW=0; REST=""
+# RESUME: the variables that pick the current slice up where it is; empty = just run the task again.
+# Values are single-quoted because some are model output and the line is meant to be pasted into a shell.
+RESUME=""
+quote() { printf "'%s'" "$(LC_ALL=C sed "s/'/'\\\\''/g" <<<"$1")"; }
+say_resume() {
+  local v pre=""; [ -n "$RESUME" ] || return 0
+  for v in SDD_IMPL_CONFIG SDD_IMPL_PLUGIN_DIR; do [ -z "${!v:-}" ] || pre="$pre$v=$(quote "${!v}") "; done
+  say "resume: $pre$RESUME sdd-impl-queue ${1//-/+}"; RESUME=""
+}
 stop_task() {
   case "$2" in *"AUTO_RESULT: stop reason=env:"*) stop "$1" "$2" ;; esac
   say "STOP task-$1: $2"; STOPPED="${STOPPED:+$STOPPED }${1//-/+}"   # "02-03" back to the argument form 02+03
-  case "$2" in *"AUTO_RESULT: stop reason=depends:"*) ;; *) IN_A_ROW=$((IN_A_ROW+1)) ;; esac
+  say_resume "$1"
+  # Neither of these says that something is broken: an unmerged dependency, and a checked PR left for a person to merge.
+  case "$2" in *"AUTO_RESULT: stop reason=depends:"*|"PR #"*" not merged: $SENSITIVE_WHY"*) ;; *) IN_A_ROW=$((IN_A_ROW+1)) ;; esac
   [ "$IN_A_ROW" -lt 2 ] || { say "two tasks stopped in a row, ending the queue"; finish; }
 }
 # finish [<task that ended the queue>]: say what is left, exit 3
@@ -201,6 +214,7 @@ session_metric() {
 }
 limit_stop() { stop "$1" "usage limit reached. Run again from this task once the limit resets or credits are added"; }
 
+SENSITIVE_WHY="PR changes a sensitive path"
 pr_state() { gh pr view "$pr" -R "$REPO_SLUG" --json state -q .state 2>/dev/null || echo UNKNOWN; }
 # First changed path (stdin) inside .github/ or a sensitive_areas entry. Entries are globs matched on whole path parts at any depth.
 sensitive_path() {
@@ -218,11 +232,11 @@ sensitive_path() {
   return 1
 }
 # auto: wait for checks, then merge only if the required checks are SUCCESS on the same head, pinned with --match-head-commit.
-# $checked is the commit validate reported; empty only when a person named the PR with SDD_IMPL_RESUME_PR.
+# $checked is the commit validate reported; empty only when a person named the PR with SDD_IMPL_RESUME_PR and no commit.
 auto_merge() {
   local head bad hit
   head="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" || { why="cannot read PR #$pr head"; return 1; }
-  [ -z "$checked" ] || [ "$checked" = "$head" ] || { why="PR #$pr head ${head:0:7} is not the commit validate checked (${checked:0:7}); auto merge refused"; return 1; }
+  [ -z "$checked" ] || [ "$checked" = "$head" ] || { RESUME=""; why="PR #$pr head ${head:0:7} is not the commit validate checked (${checked:0:7}); auto merge refused"; return 1; }
   # A PR can edit a workflow that reports a check with a required name, or another path the config calls sensitive. A person merges those.
   # Fail closed: read every page of the file list (old paths of renames too) and refuse if it can't be read completely.
   local files count listed
@@ -231,12 +245,12 @@ auto_merge() {
   listed="$(gh api --paginate "repos/$REPO_SLUG/pulls/$pr/files" --jq '.[].filename' 2>/dev/null | grep -c .)" || listed=0
   [ -n "$count" ] && [ "$count" -gt 0 ] && [ "$listed" = "$count" ] || { why="PR #$pr file list incomplete ($listed of ${count:-?}); auto merge refused"; return 1; }
   if hit="$(sensitive_path <<<"$files")"; then
-    why="PR changes a sensitive path, $hit (auto merge refused; merge it yourself)"; return 1
+    RESUME=""; why="$SENSITIVE_WHY, $hit (auto merge refused; merge it yourself, then run this task again)"; return 1
   fi
   # Tie the file list to the pinned commit: if the head moved while it was read, the list may describe another commit.
   # After this, the check verdict re-reads the head and the merge is pinned with --match-head-commit.
   [ "$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" = "$head" ] \
-    || { why="PR #$pr head moved while its file list was read; auto merge refused"; return 1; }
+    || { RESUME=""; why="PR #$pr head moved while its file list was read; auto merge refused"; return 1; }
   gh pr checks "$pr" -R "$REPO_SLUG" --watch --interval 30 >/dev/null 2>&1 || true
   # gh --jq has no --argjson, so pipe the JSON to jq.
   bad="$(gh pr view "$pr" -R "$REPO_SLUG" --json statusCheckRollup,headRefOid 2>/dev/null | jq -r --argjson req "$REQUIRED_CHECKS" --arg head "$head" '
@@ -249,6 +263,7 @@ auto_merge() {
             | select(($same | length) == 0 or ([$same[] | select(.c != "SUCCESS")] | length) > 0)] | if length > 0 then "required-not-green:" + join(",") else "ok" end)
         end
     end' 2>/dev/null || echo read-failed)"
+  [ "$bad" != head-moved ] || RESUME=""
   [ "$bad" = ok ] || { why="$bad"; return 1; }
   gh pr merge "$pr" -R "$REPO_SLUG" "--$MERGE_METHOD" --match-head-commit "$head" >/dev/null 2>&1 || [ "$(pr_state)" = MERGED ] || { why="gh pr merge failed"; return 1; }
   say "task-$n PR #$pr checks green on ${head:0:7}, merged (pinned to that commit)"
@@ -307,7 +322,7 @@ manual_wait() {
   while [ "$waited" -lt $(( MANUAL_WAIT_MIN * 60 )) ]; do
     st="$(pr_state)"
     [ "$st" = MERGED ] && return 0
-    [ "$st" = CLOSED ] && { why="PR closed without merge"; return 1; }
+    [ "$st" = CLOSED ] && { RESUME=""; why="PR closed without merge"; return 1; }
     sleep 60; waited=$((waited + 60))
   done
   why="not merged within ${MANUAL_WAIT_MIN} min"; return 1
@@ -357,11 +372,11 @@ for t in "$@"; do
 
   i=0
   while :; do
-    i=$((i+1)); [ "$i" -le "$MAX_SLICES" ] || { stop_task "$n" "more slices than queue.max_slices=$MAX_SLICES"; continue 2; }
+    RESUME=""; i=$((i+1)); [ "$i" -le "$MAX_SLICES" ] || { stop_task "$n" "more slices than queue.max_slices=$MAX_SLICES"; continue 2; }
     if [ -n "${SDD_IMPL_RESUME_RUN:-}" ]; then
       r="AUTO_RESULT: ok run=$SDD_IMPL_RESUME_RUN"; SDD_IMPL_RESUME_RUN=""; say "task-$n impl skipped (SDD_IMPL_RESUME_RUN)"
     else
-      note=""; [ -n "${SDD_IMPL_IMPL_NOTE:-}" ] && { note=$'\n\n'"Evidence from the user to fix on this slice: $SDD_IMPL_IMPL_NOTE"; SDD_IMPL_IMPL_NOTE=""; }
+      note=""; [ -n "${SDD_IMPL_IMPL_NOTE:-}" ] && { note=$'\n\n'"Evidence from the user to fix on this slice: $SDD_IMPL_IMPL_NOTE"; RESUME="SDD_IMPL_IMPL_NOTE=$(quote "$SDD_IMPL_IMPL_NOTE")"; SDD_IMPL_IMPL_NOTE=""; }
       say "task-$n impl (#$i): $args"
       [ -z "$STOPPED" ] || note="$note"$'\n\n'"Tasks stopped earlier in this queue, not merged: $STOPPED. If this task needs any of them, declared or not, stop with \`depends:\`."
       session "$LOG/$n-$i-impl.log" impl "/sdd-impl:impl $args$note"
@@ -371,21 +386,24 @@ for t in "$@"; do
     [[ "$r" == "AUTO_RESULT: ok run="* ]] || { stop_task "$n" "impl ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-impl.log)"; continue 2; }
     rundir="${r#AUTO_RESULT: ok run=}"; left="unknown"   # a resumed run doesn't say: the next impl session reads the plan and answers "ok done" if none is left
     if [[ "$rundir" == *" slices_left="* ]]; then left="${rundir##* slices_left=}"; left="${left//[^0-9]/}"; rundir="${rundir%% slices_left=*}"; fi
-    left="${left:-unknown}"
+    left="${left:-unknown}"; RESUME="SDD_IMPL_RESUME_RUN=$(quote "$rundir")"
 
     byhand=0
     if [ -n "${SDD_IMPL_RESUME_PR:-}" ]; then
-      r="AUTO_RESULT: ok pr=$SDD_IMPL_RESUME_PR"; byhand=1; SDD_IMPL_RESUME_PR=""; say "task-$n validate skipped (SDD_IMPL_RESUME_PR)"
+      r="AUTO_RESULT: ok pr=${SDD_IMPL_RESUME_PR/@/ head=}"; byhand=1; SDD_IMPL_RESUME_PR=""; say "task-$n validate skipped (SDD_IMPL_RESUME_PR)"
     else
       vnote=""; [ -n "${SDD_IMPL_VALIDATE_NOTE:-}" ] && { vnote=$'\n\n'"User's call for this run: $SDD_IMPL_VALIDATE_NOTE"; SDD_IMPL_VALIDATE_NOTE=""; }
       say "task-$n validate: $rundir"
       session "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote"
     fi
     [ "$r" = "AUTO_RESULT: limit" ] && limit_stop "$n"
+    # The same run would only be INVALID again: that one goes back to impl with the evidence.
+    case "$r" in "AUTO_RESULT: stop reason=env:"*) ;; "AUTO_RESULT: stop reason="*INVALID*) RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: stop reason=}")" ;; esac
     [[ "$r" =~ ^AUTO_RESULT:\ ok\ pr=#?([0-9]+)(\ head=([0-9a-f]{40}))? ]] && { pr="${BASH_REMATCH[1]}"; checked="${BASH_REMATCH[3]:-}"; } || { stop_task "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"; continue 2; }
     why=""
-    pr_is_ours || { stop_task "$n" "$why"; continue 2; }
-    [ "$MERGE_MODE" = manual ] || [ "$byhand" = 1 ] || [ -n "$checked" ] || { stop_task "$n" "PR #$pr not merged: validate did not report the commit it checked"; continue 2; }
+    pr_is_ours || { RESUME=""; stop_task "$n" "$why"; continue 2; }
+    [ "$MERGE_MODE" = manual ] || [ "$byhand" = 1 ] || [ -n "$checked" ] || { RESUME=""; stop_task "$n" "PR #$pr not merged: validate did not report the commit it checked"; continue 2; }
+    RESUME="$RESUME SDD_IMPL_RESUME_PR=$pr${checked:+@$checked}"
     if [ "$MERGE_MODE" = auto ]; then auto_merge || { stop_task "$n" "PR #$pr not merged: $why"; continue 2; }
     else manual_wait || { stop_task "$n" "PR #$pr: $why"; continue 2; }; fi
     [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$MERGE_MODE" >>"$METRICS" || true
