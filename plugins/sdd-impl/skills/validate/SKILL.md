@@ -30,14 +30,16 @@ Arguments: $ARGUMENTS
 ## B. Gates (fail only on evidence from code or build)
 1. **Drafts ↔ plan ↔ diff**: changed files = `git -C <wt> diff --name-only origin/<default_branch>...HEAD`.
    Every criterion of this slice has an implementation in the diff and a covering test in the commits ("(checked by diff)" criteria by diff lines; criteria that state input → output still need a test).
-   Issue "Done when" not matching the criteria, or a PR that names a test that doesn't exist → INVALID (false report).
+   Issue "Done when" not matching the criteria, or a PR that names a test that doesn't exist (its "Deleted tests" line aside) → INVALID (false report).
    Touching `sensitive_areas` without a plan decision, deleting tests, or adding skip/disable markers → INVALID (out of scope).
+   Deleted tests are fine only when the plan's `Input` asks to remove the behavior and each deleted test checked nothing else. Open the file or issue itself (can't → uncertain): the plan is the implementer's own reading of it.
+   If the draft doesn't list them, add a "Deleted tests" line to the PR body's "Tests".
    A contract item marked "applies" without the other side's change → INVALID, unless the plan's decisions narrowed the scope.
 2. **Branch hygiene**: any `.sdd-impl/` file in the diff → INVALID.
    Staleness: `git -C <wt> fetch origin && git -C <wt> log --oneline HEAD..origin/<default_branch> -- <changed files>`. Any output → note it and rebase in C-0.
 3. **Proof build**: affected modules = modules of the changed files + `build.dependents_command` output (from this worktree, not the draft's list).
    In `<wt>/<build.workdir>` run `build.proof_test` per module (keep its cache-disabling flags), `build.full_build` when `build.full_build_when` holds, and the `check` of every applicable contract item.
-   Every test the PR names must appear in the run's output or reports, and pass. Missing or failing → INVALID (false pass).
+   Every test the PR names, except deleted ones, must appear in the run's output or reports, and pass. Missing or failing → INVALID (false pass).
    Port in use, lock held, Docker or a tool unavailable, timeout: environment, not a defect. Report uncertain; never dress it up as a pass. Docs-only slices skip this gate and say so.
    If config `verify.enabled` and a user-visible surface changed, run `/sdd-impl:verify`. `FAIL` → INVALID; don't fix it here. `ENV` → write "skipped" and the reason in the PR body's "Manual check".
 4. **Submission format**: issue and PR titles follow `conventions.commit_title` and equal the commit title. The PR body has a `Closes #` placeholder.

@@ -11,6 +11,7 @@ Closes #{issue}
 ## Tests
 - `{command}`: {N tests, 0 failures}
 - Done-when ↔ tests: {criterion → test name, ...}
+- Deleted tests: {test name → the removed behavior it checked. Drop this line when there is none}
 
 ## Manual check
 {steps and result, or "None" with the reason}
