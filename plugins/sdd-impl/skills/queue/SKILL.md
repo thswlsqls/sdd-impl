@@ -38,7 +38,7 @@ Report that folder and how to stop the queue: `kill <pid of sdd-impl-queue>` end
 Read `summary.log`. A stopped task does not end the queue: the next tasks still run, unless there was a usage limit, an environment problem, or two stops in a row. The last lines list the tasks that `stopped` and were `not run`, and count the `reports`.
 For each `STOP`, quote the reason and say what the user can do. A `resume:` line under it is the command that picks the slice up where it stopped, once the cause is dealt with:
 - a session asked a question or a gate failed → answer it in the task/prompt files, then re-run from that task number;
-- validate INVALID → `SDD_IMPL_IMPL_NOTE="<evidence>" sdd-impl-queue <same task>` passes the evidence to the next implementation session;
+- validate INVALID twice on one slice (the queue already had it fixed once) → read both validate logs with the user first; then `SDD_IMPL_IMPL_NOTE="<evidence>" sdd-impl-queue <same task>` passes the evidence to the next implementation session;
 - environment (Docker, ports, timeouts) → fix and re-run; `SDD_IMPL_RESUME_RUN=<run dir>` restarts from validate without re-implementing;
 - a gate needs a person's call (a scan finding, say) → add `SDD_IMPL_VALIDATE_NOTE="<the call>"` to that command;
 - the PR is open but was not merged (checks not green, local check failed, not merged in time) → fix the cause; `SDD_IMPL_RESUME_PR=<number>` with `SDD_IMPL_RESUME_RUN` goes straight to the merge step;
