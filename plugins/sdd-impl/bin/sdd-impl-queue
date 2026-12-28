@@ -486,7 +486,7 @@ for t in "$@"; do
       r="AUTO_RESULT: ok pr=${SDD_IMPL_RESUME_PR/@/ head=}"; byhand=1; SDD_IMPL_RESUME_PR=""; say "task-$n validate skipped (SDD_IMPL_RESUME_PR)"
     else
       [ -n "${SDD_IMPL_VALIDATE_NOTE:-}" ] && { vnote=$'\n\n'"User's call for this run: $SDD_IMPL_VALIDATE_NOTE"; SDD_IMPL_VALIDATE_NOTE=""; }
-      note=""; [ -z "$inv" ] || note=$'\n\n'"The last validate of this slice (run $prev) was INVALID: $inv"$'\n'"Check that this is fixed, then run every gate as usual."
+      note=""; [ -z "$inv" ] || note=$'\n\n'"The last validate of this slice (run $prev) was INVALID: $inv"$'\n'"Its full report: $invlog"$'\n'"This is a repeat validation: check that this is fixed, then run every gate."
       say "task-$n validate: $rundir"
       session "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote$note"
     fi

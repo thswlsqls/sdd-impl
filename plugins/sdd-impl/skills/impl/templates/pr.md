@@ -17,7 +17,7 @@ Closes #{issue}
 {steps and result, or "None" with the reason}
 
 ## Known limits
-- {a behavior problem left as is: what goes wrong and when (file:line), and why it is out of scope. /sdd-impl:validate adds what its review confirms. Drop this section when there is none}
+- {a behavior problem left as is: what goes wrong and when (file:line), and why it is left: out of scope, or rare and harmless. /sdd-impl:validate adds what its review confirms. Drop this section when there is none}
 
 <!-- ── sdd-impl submit helper (not part of the GitHub body)
 work-key: {slice-key}
