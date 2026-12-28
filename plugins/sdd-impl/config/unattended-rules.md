@@ -19,7 +19,7 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 - Run e2e or screen checks with /sdd-impl:verify on an isolated stack. `FAIL` is INVALID: don't fix code in this session. `ENV` is recorded in the PR body as skipped.
   Open only localhost in a browser. If a step would leave localhost or touch sign-in state or cookies, stop that check and record it as skipped.
 - If every gate passes, submit without asking. INVALID or uncertain: don't submit.
-- INVALID: the last line must be exactly `AUTO_RESULT: invalid reason=<the defect, with file:line, on one line>`. The queue hands it to one new implementation session, so name every blocking defect you confirmed.
+- INVALID: the last line must be exactly `AUTO_RESULT: invalid reason=<the defect, with file:line, on one line>`. The queue hands it to one new implementation session, so name every blocking defect you confirmed. Leave out what validate's B-5 lets pass.
   Uncertain, an environment problem, or a rebase conflict is not INVALID: use the stop line below.
 - After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number> head=<full sha of the commit the gates passed on, from git rev-parse HEAD in the worktree>`
 

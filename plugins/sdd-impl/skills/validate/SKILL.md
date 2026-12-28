@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 This session is separate from the implementation session for one reason: it must not inherit the implementer's confidence.
 It checks the drafts' claims only against the diff and the build. It writes no new code and makes no new plan.
-It looks only for defects that should block submission (taste and weak suspicion are not failures). It re-runs the build itself instead of trusting the draft's numbers; B-3 names the one exception.
+It looks only for defects that should block submission (taste, weak suspicion, and rare harmless cases are not failures; B-5 sets the bar). It re-runs the build itself instead of trusting the draft's numbers; B-3 names the one exception.
 
 Arguments: $ARGUMENTS
 
@@ -26,6 +26,9 @@ Arguments: $ARGUMENTS
    If the plan's slice row points to another run, these are old drafts: report uncertain and name the latest run.
 2. Pushed: `git -C <wt> ls-remote --heads origin <branch>`. Missing, or the remote is an ancestor of HEAD → `git -C <wt> push -u origin <branch>`.
    Remote not an ancestor of HEAD → uncertain (the tested code and the PR code would differ).
+
+3. Find `LAST`, the commit of this slice's last INVALID whose code review ran. Look at the newest `kind=validate` line with this slice and `verdict=INVALID` in `metrics_file`, or without `metrics_file` the report named in the queue's note, and take the commit it gives (`commit=`). Don't take it from the draft: a fix may have updated that.
+   No such run, no commit, its `review_findings` is `none`, or `git -C <wt> cat-file -e <LAST>^{commit}` fails → `LAST` is `none`: this is the slice's first review. B-5 uses it to tell old bugs from ones the fix brought in.
 
 ## B. Gates (fail only on evidence from code or build)
 1. **Drafts ↔ plan ↔ diff**: changed files = `git -C <wt> diff --name-only origin/<default_branch>...HEAD`.
@@ -48,12 +51,19 @@ Arguments: $ARGUMENTS
 5. **Code review and secrets**: if `review.code_review`, run the built-in `/code-review` once with the slice branch as its target: `/code-review <level> <branch>` (report only, no `--fix` or `--comment`).
    Pass the branch explicitly: this session runs in the main checkout, so a bare `/code-review` compares the default branch with itself and sees an empty diff. If the review reports an empty diff anyway, it reviewed the wrong target — run it again before trusting "no findings".
    Level: all changed paths match `review.level_low_paths` → low; any matches `review.level_high_paths` → high; else `review.level_default`.
-   Confirm each finding in code yourself. A confirmed behavior bug → INVALID (with file:line). Style or cleanup suggestions → report only.
-   A confirmed behavior problem you let pass because the task or plan allows it or leaves it out of scope → still VALID, but add it to the PR body under "Known limits": what goes wrong and when, with file:line.
-   Most serious first, at most 5. The session report is not read in unattended runs; the PR body is what the reviewer sees. Over `doc_limits` → shorten other sections first.
+   First validation (`LAST` is `none`) in an unattended run → add `--max-findings all`: the usual limit cuts findings, and those come back one validation at a time. In an interactive session leave it out, because the choice could stay for the user's later reviews.
+   Confirm each finding in code yourself. Style or cleanup suggestions → report only. A confirmed behavior bug → INVALID (with file:line) when it does any of these:
+   - **breaks a requirement**: name the task requirement, criterion, or plan decision, and the case it covers that fails. A general rule isn't broken by a contrived input nobody would expect it to cover;
+   - **harms data or access**: it loses, corrupts, or exposes data, or skips a permission check, whatever sets it off;
+   - **happens in normal use**: on input or an environment the project has or says it supports. Look in its data, docs, callers, and config before you call an input rare; can't tell → it counts as normal.
+   Anything else confirmed, or allowed or left out of scope by the task or plan → doesn't block.
+   **Repeat validation** (`LAST` is a commit): first run the cases the last evidence named. Any still fails → INVALID.
+   Then use the bar above for what the slice's own changes since `LAST` broke (`git -C <wt> diff <LAST> HEAD -- <changed files>`, minus what came from the default branch). A bug that was already there at `LAST` blocks only if it harms data or access, or makes a criterion fail on its main case: one review never finds everything, and holding the slice for each leftover costs more than writing it down.
+   A confirmed behavior problem that doesn't block → add it to the PR body under "Known limits": what goes wrong and when, with file:line. On a repeat validation, include those the last report let pass that still hold.
+   Most serious first, at most 5; if there are more, say how many and what kind. The session report is not read in unattended runs; the PR body is what the reviewer sees. Over `doc_limits` → shorten other sections first.
    If `review.secrets_scan` is non-empty, run it in `<wt>` with `{base}` = `origin/<default_branch>`: in the main checkout `HEAD` is not the slice, so the scan would cover nothing and pass. Any finding → uncertain (unattended runs stop; a person decides).
 
-Verdict: all gates pass → VALID → C. Any defect proven by evidence → INVALID → report and end (drafts and branch unchanged). No conclusion → uncertain → ask the user (unattended runs stop).
+Verdict: all gates pass → VALID → C. Any blocking defect proven by evidence → INVALID → report and end (drafts and branch unchanged). No conclusion → uncertain → ask the user (unattended runs stop).
 
 ## C. Submit (VALID only)
 0. If B-2 printed staleness: `git -C <wt> rebase origin/<default_branch>`. Conflicts → don't auto-resolve; stop. After a rebase, re-run B-3.
@@ -65,12 +75,12 @@ Verdict: all gates pass → VALID → C. Any defect proven by evidence → INVAL
 
 ## D. Report
 Per work-key: VALID / INVALID / uncertain, one line of evidence per gate (what you opened or ran).
-VALID → issue and PR URLs and per-module rerun results. INVALID → the defect and how to fix it (re-run `/sdd-impl:impl <same input>` with the INVALID evidence).
+VALID → issue and PR URLs and per-module rerun results. INVALID → the defect, the commit the gates ran on, and how to fix it (re-run `/sdd-impl:impl <same input>` with the INVALID evidence).
 If config `metrics_file` is set, append one tab-separated line (real tabs) for every verdict, submitted or not. It shows which gates find defects, so copy what this run did; don't guess:
-`kind=validate	at=<date +%Y-%m-%dT%H:%M>	work=<WORK_KEY>	slice=<SLICE_KEY>	verdict=<VALID|INVALID|uncertain>	failed_gates=<list|none>	found_by=<list|none>	verify=<PASS|FAIL|ENV|N/A|none>	review_findings=<n|none>	review_blocking=<n|none>	run=<RUN_ID>`
+`kind=validate	at=<date +%Y-%m-%dT%H:%M>	work=<WORK_KEY>	slice=<SLICE_KEY>	verdict=<VALID|INVALID|uncertain>	failed_gates=<list|none>	found_by=<list|none>	verify=<PASS|FAIL|ENV|N/A|none>	review_findings=<n|none>	review_blocking=<n|none>	review_passed=<n|none>	commit=<full sha the gates ran on>	last=<LAST|none>	run=<RUN_ID>`
 - WORK_KEY is the plan's folder name, SLICE_KEY the draft's file name without `-pr.md`, RUN_ID the run folder name without the trailing `-`.
 - `failed_gates`: the gates that failed or reached no conclusion, comma-separated: `target` (A), `plan` (B-1), `hygiene` (B-2), `build` (B-3), `verify` (the screen check in B-3), `format` (B-4), `review` (the code review in B-5), `secrets` (the scan in B-5).
 - `found_by`: one entry per blocking defect, comma-separated. Join the gates that each found the same defect with `+`: `plan+review,review` is two defects, one found by both gates and one by the review alone.
-- `verify`: the `VERIFY:` result, `none` if it didn't run. `review_findings`: what `/code-review` reported; `review_blocking`: those you confirmed as INVALID; both `none` if it didn't run.
+- `verify`: the `VERIFY:` result, `none` if it didn't run. `review_findings`: what `/code-review` reported; `review_blocking`: those you confirmed as INVALID; `review_passed`: those you confirmed as behavior problems but let pass; all `none` if it didn't run.
 
 Merging and worktree cleanup are the user's (or the queue's): `git worktree remove <path>`, then merge the PR.

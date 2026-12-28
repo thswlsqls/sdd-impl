@@ -96,6 +96,8 @@ flowchart TD
   D -->|uncertain| H["Ask a person<br/>the task stops"]
 ```
 
+A bug that the code review confirms blocks the PR when it breaks a requirement, harms data or access, or happens in normal use. Other confirmed bugs go to the PR body under "Known limits". When a slice is validated again after a fix, bugs that were there before the fix block only if they harm data or access, or make a criterion fail on its main case.
+
 Port in use, Docker or a tool missing, or a timeout is the environment, not a defect: the verdict is uncertain, never a pass.
 
 </details>
