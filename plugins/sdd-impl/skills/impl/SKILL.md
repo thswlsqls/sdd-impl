@@ -41,6 +41,7 @@ Arguments: $ARGUMENTS
 ## 2. Plan (the only approval gate)
 1. Fetch, then read the input, the prompt's "Read first", and the related code as of `origin/<default_branch>`: the local checkout may be behind.
    A probe worktree for this goes under `<worktree dir>` and is removed after planning.
+   Check the files you expect to change against `sensitive_areas`; a hit needs a plan decision. An entry matches whole path parts at any depth, so `README.md` also covers `docs/README.md`.
    Confirm from code which `contract_checklist` items apply and which modules are affected (with `build.dependents_command` when set).
 2. Write PLAN in the template's form: requirements, acceptance criteria (checkable sentences, `AC{n}`; bundles `AC{NN}-{k}`), decision gates `K{n}` (only when a measured result decides whether to continue), contract impact, out of scope, decisions, slice table.
 3. Cut slices by config `review_budget`: per slice, estimated prod ≤ `plan_prod_lines`, tests ≤ `test_lines`, files ≤ `max_files`.
@@ -69,7 +70,7 @@ Walk the slice table from the top. For slices with a PR number, refresh state wi
 
 ## 5. Push and drafts
 1. `git -C <wt> push -u origin <branch>`. On failure, report why and still write the drafts (validate pushes again).
-2. `RUN_DIR=<paths.output_dir>/<date +%Y%m%d%H%M%S>` (if it exists, use the next second); RUN_ID is its folder name. Write `issues/<SLICE_KEY>-issue.md` and `prs/<SLICE_KEY>-pr.md` from the templates.
+2. `RUN_DIR=<paths.output_dir>/<date +%Y%m%d%H%M%S>` (if it exists, use the next second); RUN_ID is its folder name. Don't end it with `-`, as older folders there do: that marks a submitted run, and validate refuses it. Write `issues/<SLICE_KEY>-issue.md` and `prs/<SLICE_KEY>-pr.md` from the templates.
    SLICE_KEY = WORK_KEY for a single slice, `<WORK_KEY>-s{i}` for several. Lengths by `doc_limits`.
 3. In PLAN's slice table, fill this slice's branch, commit, run, and state `pushed`.
 4. If config `metrics_file` is set, append one tab-separated line:

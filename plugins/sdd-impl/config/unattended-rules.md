@@ -13,6 +13,8 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
   Open only localhost in a browser. If a step would leave localhost or touch sign-in state or cookies, stop that check.
 - §5 lessons: don't apply them; report only.
 - After pushing and writing drafts, the last line must be exactly: `AUTO_RESULT: ok run=<absolute RUN_DIR> slices_left=<slices left after this one>`
+- If §3 finds the slice `pushed` and nobody gave you evidence to fix on it: its implementation is done and only needs validation. Change nothing;
+  the last line is the `AUTO_RESULT: ok run=` line above with the absolute path of the run folder in the slice's row. Folder missing, or its name ends in `-`: stop.
 - If §3 finds every slice already merged: `AUTO_RESULT: ok done`
 
 ## Validate-and-submit session (/sdd-impl:validate)
@@ -25,7 +27,8 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 
 ## Both
 - When stopping, the last line must be exactly: `AUTO_RESULT: stop reason=<one-line reason>`. The queue then goes on with the next task, so start the reason with
-  - `env: ` when the cause is the environment and would hit every task (Docker, a tool, port, disk, network, login): the queue ends;
+  - `env: ` when the cause is the environment and would hit every task, whatever it changes (Docker, a tool, disk, network, login): the queue ends.
+    Something that only this task's own tests need or use up is not `env: `; give the plain reason;
   - `depends: ` when this task needs a task that is not merged: name that task.
 - The stop rules come first; a report never replaces a stop. If something looks broken but no stop rule applies (a missing file, a tool that fails without an error, a credential that does not work),
   describe it in one line on the standard input of `sdd-impl-report`, using a quoted heredoc (`<<'EOF'`), and go on. Never include secret values or file contents.

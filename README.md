@@ -128,8 +128,9 @@ sequenceDiagram
 - Each session gets [unattended-rules.md](plugins/sdd-impl/config/unattended-rules.md) through `--append-system-prompt`. Every point where a skill would ask becomes "adopt the recommendation" or "stop".
 - Blocked tools: `gh pr merge`, force push (except validate's `--force-with-lease=<branch>:<sha>`), pushes to the default branch, wakeups and monitors. The implementation session also cannot run `gh issue/pr create` or `git add -A`/`.`.
 - After each merge the queue removes the slice's worktree, local branch, and remote branch (`queue.cleanup_merged`, on by default). It removes each only when it is still at the merged PR head and the worktree has no uncommitted changes; otherwise it keeps it and logs why. A failed cleanup never stops the queue.
+- If the plugin was updated after your shell was opened, `sdd-impl-queue` may still be the old one. It checks which version new sessions load and lets that version's queue run instead. Update between queues, not during one: sessions started after the update would get the new skills with the old queue.
 - Sessions run without auto memory (`queue.auto_memory`, off by default), so stale MEMORY.md status lines cannot contradict gh and the plan's slice table.
-- When validate finds a slice INVALID, the queue gives the evidence to one new implementation session and validates the fix in another new session. A second INVALID on that slice stops the task.
+- When validate finds a slice INVALID, the queue gives the evidence to one new implementation session and validates the fix in another new session. A second INVALID on that slice stops the task. With `queue.fix_invalid` false the first one does, so a person can look before anything is changed. The evidence is kept: when the slice is validated again, in this queue or a later one, the new session gets it. Running the task again without a change to that slice stops at once.
 - Anything else that does not end in a merge stops that task, and the queue goes on with the next one. A task that depends on a stopped one stops itself. The queue ends on a usage limit, an environment problem, or two task stops in a row; a PR left for a person because it changes a sensitive path does not count as one. `summary.log` gives each reason and ends with the tasks that stopped or did not run, and the number of problems that sessions reported without stopping (`reports.tsv` in the same folder). Fix the cause and run those tasks again. When a task can be picked up midway, a `resume:` line under its stop gives the command to paste (its variables are explained in the header of `sdd-impl-queue`).
 
 ### Merge gate
@@ -152,7 +153,7 @@ flowchart TD
   L -- passes --> G
 ```
 
-`queue.local_check` is one command that does what your CI does. The queue runs it only when CI gave no result: the repository requires no checks and none failed, or the required checks never started because of a GitHub billing problem. A check that ran and failed always stops the task. The command runs the PR's code on your machine, as validate already does.
+`queue.local_check` is one command that does what your CI does. The queue runs it only when CI gave no result: the repository requires no checks and none failed, or the required checks never started because of a GitHub billing problem. A check that ran and failed always stops the task. The command runs on the PR's commit with the default branch merged in, so two PRs that only break together are caught; if they conflict, the task stops. It runs the PR's code on your machine, as validate already does.
 
 > [!IMPORTANT]
 > The deny list is a guard, not a security boundary: a prefix rule can be sidestepped by a differently shaped command. Protect the default branch on the server (no direct pushes, required checks, reviews where you can), and give the sessions a token that cannot push to or merge into it.
