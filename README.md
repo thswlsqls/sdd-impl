@@ -56,7 +56,7 @@ flowchart TD
 | 3 | `/sdd-impl:validate <run folder>` in a new session | Runs 5 gates, then opens the issue and PR |
 | 4 | `/sdd-impl:queue 01 02+03` or `sdd-impl-queue 01 02+03` in a terminal | Repeats 2 → 3 → merge for each task, unattended |
 
-`/sdd-impl:verify` is called by impl and validate when `verify.enabled` is on. It starts an isolated local stack, walks the changed flow in a browser or with requests, runs the e2e command, and always tears the stack down.
+`/sdd-impl:verify` is called by impl and validate when `verify.enabled` is on. It starts an isolated local stack, walks the changed flow in a browser or with requests, runs the e2e command, and always tears the stack down. If another stack is using the lock or a port, it waits (`verify.wait_min`, 30 minutes by default) and then skips the check. The PR says so, and so does the queue's `summary.log`. With `verify.required` true, `merge=auto` leaves such a PR to a person.
 
 <details>
 <summary>Slice lifecycle</summary>
@@ -220,6 +220,7 @@ plugins/sdd-impl/
 ├── bin/sdd-impl-queue              # on the Bash tool's PATH while the plugin is enabled
 ├── bin/sdd-impl-size
 ├── bin/sdd-impl-report             # sessions report problems that did not stop them
+├── bin/sdd-impl-stack              # one local verify stack at a time: waits, locks, takes it down
 └── config/{config.example.json,unattended-rules.md}
 ```
 

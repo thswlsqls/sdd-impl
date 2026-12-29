@@ -56,7 +56,7 @@ flowchart TD
 | 3 | 새 세션에서 `/sdd-impl:validate <run 폴더>` | 게이트 5개를 거쳐 이슈와 PR을 엽니다 |
 | 4 | `/sdd-impl:queue 01 02+03` 또는 터미널에서 `sdd-impl-queue 01 02+03` | 2 → 3 → 머지를 task마다 무인으로 반복합니다 |
 
-`/sdd-impl:verify`는 `verify.enabled`가 켜져 있을 때 impl과 validate가 부릅니다. 격리된 로컬 스택을 띄우고, 바뀐 흐름을 브라우저나 요청으로 확인하고, e2e 명령을 돌린 뒤 결과와 상관없이 스택을 내립니다.
+`/sdd-impl:verify`는 `verify.enabled`가 켜져 있을 때 impl과 validate가 부릅니다. 격리된 로컬 스택을 띄우고, 바뀐 흐름을 브라우저나 요청으로 확인하고, e2e 명령을 돌린 뒤 결과와 상관없이 스택을 내립니다. 다른 스택이 잠금이나 포트를 쓰고 있으면 기다렸다가(`verify.wait_min`, 기본 30분) 그래도 안 되면 확인을 건너뜁니다. 건너뛴 사실은 PR과 큐의 `summary.log`에 남습니다. `verify.required`를 true로 두면 `merge=auto`에서도 그런 PR은 사람에게 남깁니다.
 
 <details>
 <summary>조각의 상태</summary>
@@ -220,6 +220,7 @@ plugins/sdd-impl/
 ├── bin/sdd-impl-queue              # 플러그인이 켜져 있으면 Bash 도구 PATH에 들어감
 ├── bin/sdd-impl-size
 ├── bin/sdd-impl-report             # 세션이 멈출 정도가 아닌 문제를 보고할 때 씀
+├── bin/sdd-impl-stack              # 확인용 로컬 스택을 한 번에 하나만: 대기, 잠금, 내리기
 └── config/{config.example.json,unattended-rules.md}
 ```
 

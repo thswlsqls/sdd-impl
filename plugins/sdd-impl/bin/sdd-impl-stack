@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# One local stack at a time, for /sdd-impl:verify.
+#   sdd-impl-stack wait <worktree>  wait until the lock and every port in verify.ports are free, then take the lock. Last line:
+#       READY <stack>               the lock is yours: start the stack, and finish with "sdd-impl-stack down", whatever happens
+#       WAITING <what>              still busy after 7 minutes (a tool call can't take much longer): run the same command again
+#       VERIFY: ENV <what>          still busy after verify.wait_min minutes over all calls: give up
+#   sdd-impl-stack down             run verify.down for the stack of this session and give the lock back
+#   sdd-impl-stack clean <pgid>     the same for a session that is gone (sdd-impl-queue calls it after every session)
+# The lock is a folder, so that sessions of older versions, which only mkdir and rmdir it, still keep out of each other's way.
+# "owner" in it says whose it is. When that session died, the next one takes its stack down and goes on. A lock without "owner"
+# (an older version) is never touched.
+set -euo pipefail
+export LC_ALL=C
+LOCK="${SDD_IMPL_VERIFY_LOCK:-/tmp/sdd-impl-verify.lock}"; CALL_MAX=420
+die() { echo "$1" >&2; exit 2; }
+command -v jq >/dev/null || die "jq is required"
+
+# started <pid>: when it started, empty if it is gone. A pid alone can be reused. The same process must always give the same text, or a
+# running stack would be taken down: so the raw value on Linux, where ps can be a second off, and one time zone elsewhere.
+started() {
+  if [ -d /proc/self ]; then sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20 || true
+  else TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/ *$//' || true; fi
+}
+# The process this belongs to: the nearest ancestor that is not a shell, so claude itself. The shells in between end with each call.
+owner_pid() {
+  local p="$PPID" c
+  while [ "$p" -gt 1 ]; do
+    c="$(ps -o comm= -p "$p" 2>/dev/null)" || break; c="${c##*/}"
+    case "${c#-}" in sh|bash|zsh|dash|ksh|fish|env|timeout|gtimeout|nohup) p="$(ps -o ppid= -p "$p" | tr -d ' ')" ;; *) break ;; esac
+  done
+  echo "$p"
+}
+val() { sed -n "s/^$1=//p" "$LOCK/owner" 2>/dev/null | head -1 || true; }   # read, never sourced: anyone can write to /tmp
+mine() { [ -O "$LOCK" ] && [ "$(val pid)" = "$ME" ] && [ "$(val start)" = "$(started "$ME")" ]; }
+owner_dead() {   # only if this process itself can be seen: a failing ps must not look like a dead owner
+  local p s; p="$(val pid)"; s="$(val start)"
+  [ -O "$LOCK" ] && [ -n "$p" ] && [ -n "$s" ] && [ "$(started "$p")" != "$s" ] && [ -n "$(started "$$")" ]
+}
+busy_port() {   # the first port that something listens on; 1 if all are free
+  local p who
+  for p in $PORTS; do
+    who="$(lsof -nP -iTCP:"$p" -sTCP:LISTEN 2>/dev/null | awk 'NR == 2 { print $1 " pid " $2 }' || true)"
+    [ -n "$who" ] || ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || who="another user's process"
+    [ -z "$who" ] || { echo "PORT_BUSY $p ($who)"; return 0; }
+  done
+  return 1
+}
+# run_down: verify.down of the lock's stack, at most 2 minutes, then remove the lock. The lock goes even if the stack did not:
+# the next session still sees a port that is taken.
+run_down() {
+  local cmd wt stack pid i=0 rc=0
+  cmd="$(jq -r '.verify.down // ""' "$(val config)" 2>/dev/null || true)"; wt="$(val worktree)"; stack="$(val stack)"; cmd="${cmd//\{stack\}/$stack}"
+  if [ -n "$cmd" ]; then
+    [ -d "$wt" ] || wt="$(dirname "$(val config)")"
+    set -m; (cd "$wt" && exec bash -c "$cmd" </dev/null) >"$LOCK/down.log" 2>&1 & pid=$!; set +m
+    while kill -0 "$pid" 2>/dev/null; do
+      [ "$i" -lt 120 ] || { kill -KILL -- -"$pid" 2>/dev/null || true; break; }
+      sleep 1; i=$((i+1))
+    done
+    wait "$pid" 2>/dev/null || rc=$?
+    [ "$rc" = 0 ] || { tail -20 "$LOCK/down.log"; echo "verify.down failed with exit code $rc: stack $stack may still be running"; }
+  fi
+  rm -rf "$LOCK"
+  [ "$rc" != 0 ] || echo "stack $stack is down, lock released"
+  return "$rc"
+}
+# clean_dead: run_down for a session that is gone. Two others may see that at once. Only one at a time gets to look again and
+# clean up, or the second would remove the lock the first just took.
+clean_dead() {
+  local g="$LOCK.cleaning" rc=0
+  mkdir "$g" 2>/dev/null || { [ -z "$(find "$g" -maxdepth 0 -mmin +5 2>/dev/null)" ] || rmdir "$g" 2>/dev/null || true; return 0; }
+  if owner_dead; then echo "session pid $(val pid) is gone and left its stack behind"; run_down || rc=$?; fi
+  rmdir "$g" 2>/dev/null || true
+  return "$rc"
+}
+
+case "${1:-}" in
+wait)
+  WT="$(cd "${2:?usage: sdd-impl-stack wait <worktree>}" && pwd)"
+  ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"; CONFIG="${SDD_IMPL_CONFIG:-$ROOT/.sdd-impl/config.json}"
+  # A worktree has no config when .sdd-impl/ is not committed; the main checkout does.
+  [ -f "$CONFIG" ] || CONFIG="$(dirname "$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)")/.sdd-impl/config.json"
+  [ -f "$CONFIG" ] || die "config not found: $CONFIG"
+  CONFIG="$(cd "$(dirname "$CONFIG")" && pwd)/$(basename "$CONFIG")"
+  PORTS="$(jq -r '.verify.ports // [] | .[]' "$CONFIG")"; WAIT_MIN="$(jq -r '.verify.wait_min // 30' "$CONFIG")"
+  [[ "$WAIT_MIN" =~ ^[0-9]+$ ]] || die "verify.wait_min must be whole minutes (got: $WAIT_MIN)"
+  ME="$(owner_pid)"; now="$(date +%s)"; end=$((now + CALL_MAX))
+  [ -n "$(started "$ME")" ] || { echo "VERIFY: ENV PROCESS_LIST_UNREADABLE"; exit 3; }   # nobody could tell whose lock it is
+  if mine; then
+    [ "$(val worktree)" = "$WT" ] || die "this session still holds the lock for $(val worktree): run sdd-impl-stack down first"
+    echo "READY $(val stack)"; exit 0
+  fi
+  # Calls of one session share one waiting time; its start is kept next to the lock.
+  since="$LOCK.wait-$ME"; if [ ! -O "$since" ] || [ -n "$(find "$since" -mmin +15 2>/dev/null)" ]; then rm -f "$since"; echo "$now" >"$since"; fi
+  give_up=$(( $(cat "$since") + WAIT_MIN * 60 )); said=""
+  while :; do
+    ! owner_dead || clean_dead || true
+    if ! what="$(busy_port)"; then
+      trap '' INT TERM HUP   # a lock without its owner would stay for good
+      if mkdir "$LOCK" 2>/dev/null; then
+        printf '%s\n' "pid=$ME" "pgid=$(ps -o pgid= -p "$ME" | tr -d ' ')" "start=$(started "$ME")" "stack=$(basename "$WT")" "worktree=$WT" "config=$CONFIG" >"$LOCK/owner"
+        trap - INT TERM HUP
+        # A session that takes no lock may have started something meanwhile.
+        if ! what="$(busy_port)"; then rm -f "$since"; echo "READY $(basename "$WT")"; exit 0; fi
+        rm -rf "$LOCK"
+      else
+        trap - INT TERM HUP
+        what="LOCK_BUSY ($LOCK, $(val worktree), session pid $(val pid))"
+        [ -f "$LOCK/owner" ] || what="LOCK_BUSY ($LOCK has no owner; if no verify is running, a person can remove it)"
+      fi
+    fi
+    now="$(date +%s)"   # the line below may end up in a PR: no paths or names of other projects in it
+    if [ "$now" -ge "$give_up" ]; then rm -f "$since"; echo "VERIFY: ENV ${what%% (*}, waited $WAIT_MIN min"; exit 3; fi
+    if [ "$now" -ge "$end" ]; then touch "$since"; echo "WAITING $what"; exit 0; fi
+    [ "$what" = "$said" ] || { echo "waiting: $what"; said="$what"; }
+    sleep 5
+  done ;;
+down)
+  ME="$(owner_pid)"; mine || die "this session does not hold $LOCK"
+  run_down ;;
+clean)
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || die "usage: sdd-impl-stack clean <process group>"
+  rm -f "$LOCK.wait-$2"
+  [ "$(val pgid)" = "$2" ] || exit 0
+  ! owner_dead || clean_dead ;;
+*) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 2 ;;
+esac
