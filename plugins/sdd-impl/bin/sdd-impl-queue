@@ -51,6 +51,7 @@ METRICS="$(cfg .metrics_file)"; [ -z "$METRICS" ] || METRICS="$(abs "$METRICS")"
 PLUGIN_VERSION="$(jq -r '.version // empty' "$PLUGIN_ROOT/.claude-plugin/plugin.json" 2>/dev/null || true)"
 MERGE_MODE="$(cfg .queue.merge)"; MERGE_MODE="${MERGE_MODE:-manual}"
 FIX_INVALID="$(jq -r '.queue.fix_invalid != false' "$CONFIG")"
+VERIFY_REQUIRED="$(jq -r '.verify.enabled == true and .verify.required == true' "$CONFIG")"
 MERGE_METHOD="$(cfg .queue.merge_method)"; MERGE_METHOD="${MERGE_METHOD:-merge}"
 MANUAL_WAIT_MIN="$(cfg .queue.manual_wait_min)"; MANUAL_WAIT_MIN="${MANUAL_WAIT_MIN:-1440}"
 REQUIRED_CHECKS="$(jq -c '.queue.required_checks // []' "$CONFIG")"
@@ -90,6 +91,9 @@ say_reports() { if [ -s "$SDD_IMPL_REPORTS" ]; then say "reports: $(grep -c '' "
 # stop ends the queue. stop_task gives up on one task; the caller then moves on with `continue 2`.
 stop() { say "STOP task-$1: $2"; say_resume "$1"; finish "$1"; }
 STOPPED=""; IN_A_ROW=0; REST=""
+SKIPPED=""   # PRs whose end-to-end check did not run
+say_skipped() { [ -z "$SKIPPED" ] || say "end-to-end check skipped: $SKIPPED"; }
+UNCHECKED_WHY="its end-to-end check did not run"
 # RESUME: the variables that pick the current slice up where it is; empty = just run the task again.
 # Values are single-quoted because some are model output and the line is meant to be pasted into a shell.
 RESUME=""
@@ -104,13 +108,13 @@ stop_task() {
   say "STOP task-$1: $2"; STOPPED="${STOPPED:+$STOPPED }${1//-/+}"   # "02-03" back to the argument form 02+03
   say_resume "$1"
   # Neither of these says that something is broken: an unmerged dependency, and a checked PR left for a person to merge.
-  case "$2" in *"AUTO_RESULT: stop reason=depends:"*|"PR #"*" not merged: $SENSITIVE_WHY"*) ;; *) IN_A_ROW=$((IN_A_ROW+1)) ;; esac
+  case "$2" in *"AUTO_RESULT: stop reason=depends:"*|"PR #"*" not merged: $SENSITIVE_WHY"*|"PR #"*" not merged: $UNCHECKED_WHY"*) ;; *) IN_A_ROW=$((IN_A_ROW+1)) ;; esac
   [ "$IN_A_ROW" -lt 2 ] || { say "two tasks stopped in a row, ending the queue"; finish; }
 }
 # finish [<task that ended the queue>]: say what is left, exit 3
 finish() {
   local last="${1:-}"; say "stopped: ${STOPPED:+$STOPPED }${last//-/+}"; [ -z "$REST" ] || say "not run: $REST"
-  say_reports; say "log: $LOG"; exit 3
+  say_skipped; say_reports; say "log: $LOG"; exit 3
 }
 
 # No auto memory unless queue.auto_memory=true: stale MEMORY.md status lines can contradict gh and the plan's slice table.
@@ -171,6 +175,12 @@ end_group() {
   kill -KILL -- -"$1" 2>/dev/null || return 0
   sleep 1; ! kill -0 -- -"$1" 2>/dev/null
 }
+# clean_stack <pid of an ended session>: take down the verify stack it left behind, if any. Its output is collected first: with the
+# terminal gone, printing fails, and that must not end the cleanup. To stderr, because run() returns its stdout.
+clean_stack() {
+  local out; out="$("$PLUGIN_ROOT/bin/sdd-impl-stack" clean "$1" 2>&1)" || true
+  [ -z "$out" ] || say "verify: ${out//$'\n'/; }" >&2 || true
+}
 # stopped <pid of run()>: the queue got a signal. End the session from here, not from run(): closing a terminal signals
 # run() too, and it may be gone already. The session's group is in $LOG/.group, written by run().
 stopped() {
@@ -181,7 +191,7 @@ stopped() {
     git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || true
     say "stopped by a signal during task-$n; its local check was ended (log $LOG)"
   # The metrics line first: say fails when the terminal is gone.
-  elif [ -n "$g" ] && end_group "$g"; then killed_metric "$KIND" "$T0" signal; say "stopped by a signal during task-$n; its session was ended (log $LOG)"
+  elif [ -n "$g" ] && end_group "$g"; then killed_metric "$KIND" "$T0" signal; clean_stack "$g"; say "stopped by a signal during task-$n; its session was ended (log $LOG)"
   else say "stopped by a signal during task-$n, but its session may still be running: check for claude -p${g:+, process group $g} (log $LOG)"; fi
   exit 143
 }
@@ -222,7 +232,7 @@ run() {
     # A killed session leaves no result to read numbers from, but the runs that hit the cap are the ones that show if it is too low.
     [ "$capped" = 0 ] || killed_metric "$kind" "$t0" wall_cap
   fi
-  rm -f "$log.err"
+  rm -f "$log.err"; clean_stack "$pid"
   if [ "$capped" = 1 ]; then echo "AUTO_RESULT: stop reason=wall clock cap ${WALL_CAP}s"; return; fi
   if ! grep -q 'AUTO_RESULT: ' "$log" && grep -Eqi "$LIMIT_RE" "$log"; then echo "AUTO_RESULT: limit"; return; fi
   if ! grep -q 'AUTO_RESULT: ' "$log"; then
@@ -575,11 +585,19 @@ for t in "$@"; do
         note_invalid "$LOG/$n-$i-validate.log" "${r#AUTO_RESULT: stop reason=}"
         RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: stop reason=}")" ;;
     esac
+    screen=""; [[ ! "$r" =~ \ verify=(PASS|ENV|N/A|none)( |$) ]] || screen="${BASH_REMATCH[1]}"
     [[ "$r" =~ ^AUTO_RESULT:\ ok\ pr=#?([0-9]+)(\ head=([0-9a-f]{40}))? ]] && { pr="${BASH_REMATCH[1]}"; checked="${BASH_REMATCH[3]:-}"; } || { stop_task "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"; continue 2; }
     why=""
     pr_is_ours || { RESUME=""; stop_task "$n" "$why"; continue 2; }
     [ "$MERGE_MODE" = manual ] || [ "$byhand" = 1 ] || [ -n "$checked" ] || { RESUME=""; stop_task "$n" "PR #$pr not merged: validate did not report the commit it checked"; continue 2; }
     RESUME="$RESUME SDD_IMPL_RESUME_PR=$pr${checked:+@$checked}"
+    # validate can pass a slice whose end-to-end check could not run. Say so here: the log would look like that of a checked one.
+    if [ "$screen" = ENV ]; then
+      SKIPPED="${SKIPPED:+$SKIPPED, }PR #$pr (task-$n)"; say "task-$n PR #$pr: the end-to-end check was skipped, the PR's \"Manual check\" says why"
+    fi
+    if [ "$MERGE_MODE$VERIFY_REQUIRED$byhand" = autotrue0 ] && { [ -z "$screen" ] || [ "$screen" = ENV ]; }; then
+      stop_task "$n" "PR #$pr not merged: $UNCHECKED_WHY (verify.required; check it and merge it yourself, or use the resume command to let the queue merge it)"; continue 2
+    fi
     merged_by="$MERGE_MODE"
     if [ "$MERGE_MODE" = auto ]; then auto_merge || { stop_task "$n" "PR #$pr not merged: $why"; continue 2; }
     else manual_wait || { stop_task "$n" "PR #$pr: $why"; continue 2; }; fi
@@ -595,5 +613,5 @@ for t in "$@"; do
   done
 done
 [ -z "$STOPPED" ] || finish
-say_reports
+say_skipped; say_reports
 say "done: $ALL"

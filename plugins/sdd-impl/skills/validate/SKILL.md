@@ -45,7 +45,7 @@ Arguments: $ARGUMENTS
    In `<wt>/<build.workdir>` run `build.proof_test` per module (keep its cache-disabling flags), `build.full_build` when `build.full_build_when` holds, and the `check` of every applicable contract item.
    Every test the PR names, except deleted ones, must appear in the run's output or reports, and pass. Missing or failing → INVALID (false pass).
    Port in use, lock held, Docker or a tool unavailable, timeout: environment, not a defect. Report uncertain; never dress it up as a pass. Docs-only slices skip this gate and say so.
-   If config `verify.enabled` and a user-visible surface changed, run `/sdd-impl:verify`. `FAIL` → INVALID; don't fix it here. `ENV` → write "skipped" and the reason in the PR body's "Manual check".
+   If config `verify.enabled` and a user-visible surface changed, run `/sdd-impl:verify`. `FAIL` → INVALID; don't fix it here. `ENV` → write "skipped", the reason, and the flows a person should check in the PR body's "Manual check".
 4. **Submission format**: issue and PR titles follow `conventions.commit_title` and equal the commit title. The PR body has a `Closes #` placeholder.
    Remove local absolute paths, `.sdd-impl/` paths, and pipeline jargon (AC, plan, slice) from the bodies (outside the helper comment). Over `doc_limits` → remove duplicates first; if only facts remain, keep them.
    Fill every `{...}` placeholder except `Closes` with real values (unfillable → INVALID).

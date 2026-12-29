@@ -23,7 +23,8 @@ Where a skill says "ask" or "wait for approval", apply only the rules below. If 
 - If every gate passes, submit without asking. INVALID or uncertain: don't submit.
 - INVALID: the last line must be exactly `AUTO_RESULT: invalid reason=<the defect, with file:line, on one line>`. The queue hands it to one new implementation session, so name every blocking defect you confirmed. Leave out what validate's B-5 lets pass.
   Uncertain, an environment problem, or a rebase conflict is not INVALID: use the stop line below.
-- After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number> head=<full sha of the commit the gates passed on, from git rev-parse HEAD in the worktree>`
+- After submitting, the last line must be exactly: `AUTO_RESULT: ok pr=<PR number> head=<full sha of the commit the gates passed on, from git rev-parse HEAD in the worktree> verify=<PASS|ENV|N/A|none>`
+  `verify` is the first word of the `VERIFY:` result, `none` if the slice changed no user-visible surface. A check that should have run but did not is `ENV`.
 
 ## Both
 - When stopping, the last line must be exactly: `AUTO_RESULT: stop reason=<one-line reason>`. The queue then goes on with the next task, so start the reason with

@@ -56,7 +56,7 @@ flowchart TD
 | 3 | 在新会话中运行 `/sdd-impl:validate <run 文件夹>` | 通过 5 道关卡后创建 issue 和 PR |
 | 4 | `/sdd-impl:queue 01 02+03`，或在终端运行 `sdd-impl-queue 01 02+03` | 对每个任务无人值守地重复 2 → 3 → 合并 |
 
-`verify.enabled` 打开时，impl 和 validate 会调用 `/sdd-impl:verify`。它启动一个隔离的本地环境，用浏览器或请求走一遍改动涉及的流程，运行 e2e 命令，无论结果如何最后都会关闭环境。
+`verify.enabled` 打开时，impl 和 validate 会调用 `/sdd-impl:verify`。它启动一个隔离的本地环境，用浏览器或请求走一遍改动涉及的流程，运行 e2e 命令，无论结果如何最后都会关闭环境。如果其他环境占用了锁或端口，它会等待（`verify.wait_min`，默认 30 分钟），之后仍被占用则跳过检查，并在 PR 和队列的 `summary.log` 中注明。把 `verify.required` 设为 true 时，即使 `merge=auto` 也会把这样的 PR 留给人处理。
 
 <details>
 <summary>切片的生命周期</summary>
@@ -220,6 +220,7 @@ plugins/sdd-impl/
 ├── bin/sdd-impl-queue              # 插件启用时位于 Bash 工具的 PATH 中
 ├── bin/sdd-impl-size
 ├── bin/sdd-impl-report             # 会话用它报告未导致停止的问题
+├── bin/sdd-impl-stack              # 同一时间只运行一个本地验证环境：等待、加锁、关闭
 └── config/{config.example.json,unattended-rules.md}
 ```
 

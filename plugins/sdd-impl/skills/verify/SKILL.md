@@ -17,14 +17,15 @@ Config: `<repo root>/.sdd-impl/config.json`, block `verify`. If `verify.enabled`
 
 ## 2. Start the stack (in the worktree)
 Never touch a stack, database, or container the user started.
-- `STACK` = the worktree directory name. Expand `{stack}` in `verify.up` / `verify.down` to it (for example `COMPOSE_PROJECT_NAME={stack}`), so each worktree gets its own stack.
-- Lock so two sessions don't start stacks at once (Bash timeout 600000 ms; the wait takes up to 9 minutes):
+- `STACK` = the worktree directory name. Expand `{stack}` in `verify.up` to it (for example `COMPOSE_PROJECT_NAME={stack}`), so each worktree gets its own stack.
+- Wait for the ports in `verify.ports` and for the lock that keeps two sessions from starting stacks at once (Bash timeout 600000 ms):
 ```bash
-L=/tmp/sdd-impl-verify.lock; n=0; until mkdir "$L" 2>/dev/null; do n=$((n+1)); [ $n -ge 270 ] && { echo "VERIFY: ENV LOCK_STALE $L"; exit 3; }; sleep 2; done; echo locked
+sdd-impl-stack wait <worktree path>
 ```
-- For each port in `verify.ports`: if something already listens (`lsof -nP -iTCP:<port> -sTCP:LISTEN`), don't stop it (it may be the user's) → `VERIFY: ENV PORT_BUSY <port>`.
+  Go by its last line. `READY` → the lock is yours, go on. `WAITING` → run the same command again; don't write a wait loop of your own. `VERIFY: ENV` → that is the result; end here.
+  Never stop what holds a port (it may be the user's), and never remove a lock yourself. With the user present, tell them what you are waiting for.
 - Run `verify.up` (timeout up to 600000 ms). If it fails, read its logs: caused by this change → FAIL, by the environment → ENV.
-- Once you hold the lock, always finish with `rmdir /tmp/sdd-impl-verify.lock`, after `verify.down` if you ran `verify.up`, whatever the result (`PORT_BUSY` too). Never remove a lock you didn't get: another session holds it.
+- After `READY`, always finish with `sdd-impl-stack down` (timeout 300000 ms), whatever the result: it runs `verify.down` and gives the lock back.
 
 ## 3. Check in a browser
 - `verify.browser` = `none` → go to 4.
@@ -45,5 +46,5 @@ For endpoint changes without a screen, call the affected endpoints on the runnin
 Exactly one last line:
 - `VERIFY: PASS <flows run, one line>`
 - `VERIFY: FAIL <screen/request and observation, cause file:line>` — impl: fix and run again; validate: change nothing and report INVALID
-- `VERIFY: ENV <signal>` — not a defect; just record that it was skipped
+- `VERIFY: ENV <signal>` — not a defect; record that it was skipped and why
 - `VERIFY: N/A <reason>`
