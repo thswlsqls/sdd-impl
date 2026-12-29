@@ -4,7 +4,8 @@
 #   -> wait for merge (queue.merge=manual: a person merges; auto: merge on green required checks, pinned to the checked head;
 #      queue.local_check stands in for CI that is missing or never started)
 #   -> next slice of the same task while slices are left -> next task.
-# validate INVALID (a proven defect): once per slice, a new impl session gets the evidence and a new validate session checks the fix.
+# validate INVALID (a proven defect): once per slice, a new impl session gets the evidence and a new validate session checks the fix
+#   (queue.fix_invalid=false: the task stops there instead, for a person to fix).
 # Anything that does not end in a merge stops that task, and the queue goes on with the next one. The queue itself ends on a
 # usage limit, an environment problem, or two task stops in a row (a stop on an unmerged dependency, or on a PR that only a
 # person may merge, does not count). Under a stop that can be picked up midway, a "resume:" line gives the command.
@@ -14,7 +15,7 @@
 #
 # Environment (all optional):
 #   SDD_IMPL_CONFIG=<path>          config file (default <repo root>/.sdd-impl/config.json)
-#   SDD_IMPL_PLUGIN_DIR=<dir>       load the plugin with --plugin-dir (development); default: the installed plugin
+#   SDD_IMPL_PLUGIN_DIR=<dir>       load the rules and the plugin from there (development); default: the installed plugin
 #   SDD_IMPL_IMPL_NOTE="<text>"     passed to the first impl session (e.g. validate's INVALID evidence)
 #   SDD_IMPL_VALIDATE_NOTE="<text>" passed to the first validate session (e.g. a person's call on a scan finding)
 #   SDD_IMPL_RESUME_RUN=<run dir>   skip the first impl and validate that run (after an environment stop)
@@ -25,10 +26,14 @@
 set -euo pipefail
 
 SELF="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
-PLUGIN_ROOT="$(cd "$SELF/.." && pwd)"
+# PATH: sessions must find this version's sdd-impl-size and sdd-impl-report, not those of the version the shell was opened with.
+PLUGIN_ROOT="$(cd "${SDD_IMPL_PLUGIN_DIR:-$SELF/..}" && pwd)"
+export PATH="$PLUGIN_ROOT/bin:$PATH"
 RULES="$PLUGIN_ROOT/config/unattended-rules.md"
 
-[ $# -ge 1 ] || { sed -n 2,20p "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; }   # the comment at the top of this file
+case "${1:-}" in "") usage; exit 1 ;; -h|--help) usage; exit 0 ;; esac
+for t in "$@"; do [[ "$t" =~ ^[0-9]+(\+[0-9]+)*$ ]] || { echo "task numbers look like 01 or 10+11 (got: $t)" >&2; exit 1; }; done
 for c in claude gh jq git; do command -v "$c" >/dev/null || { echo "$c not found" >&2; exit 1; }; done
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "run inside the target git repository" >&2; exit 1; }
 CONFIG="${SDD_IMPL_CONFIG:-$ROOT/.sdd-impl/config.json}"
@@ -43,8 +48,9 @@ OUT="$(abs "$(cfg .paths.output_dir)")"; INPUTS="$(abs "$(cfg .paths.inputs_dir)
 PROMPT_GLOB="$(cfg .inputs.prompts_glob)"; PROMPT_GLOB="${PROMPT_GLOB//\{inputs_dir\}/$INPUTS}"
 METRICS="$(cfg .metrics_file)"; [ -z "$METRICS" ] || METRICS="$(abs "$METRICS")"
 # In each session's metrics line: results are only comparable within one plugin version and effort.
-PLUGIN_VERSION="$(jq -r '.version // empty' "${SDD_IMPL_PLUGIN_DIR:-$PLUGIN_ROOT}/.claude-plugin/plugin.json" 2>/dev/null || true)"
+PLUGIN_VERSION="$(jq -r '.version // empty' "$PLUGIN_ROOT/.claude-plugin/plugin.json" 2>/dev/null || true)"
 MERGE_MODE="$(cfg .queue.merge)"; MERGE_MODE="${MERGE_MODE:-manual}"
+FIX_INVALID="$(jq -r '.queue.fix_invalid != false' "$CONFIG")"
 MERGE_METHOD="$(cfg .queue.merge_method)"; MERGE_METHOD="${MERGE_METHOD:-merge}"
 MANUAL_WAIT_MIN="$(cfg .queue.manual_wait_min)"; MANUAL_WAIT_MIN="${MANUAL_WAIT_MIN:-1440}"
 REQUIRED_CHECKS="$(jq -c '.queue.required_checks // []' "$CONFIG")"
@@ -61,9 +67,23 @@ SENSITIVE="$(jq -r '.sensitive_areas // [] | .[]' "$CONFIG")"
 WT_DIR="$(cfg .paths.worktree_dir)"; [ -n "$WT_DIR" ] || WT_DIR='../{repo_name}-worktrees'; WT_DIR="$(abs "${WT_DIR//\{repo_name\}/$(basename "$ROOT")}")"
 CHECK_WT=""   # worktree of a local check that is running
 
+# Subscription-only runs: -p uses an API key when one is in the environment, so clear them first.
+if [ "$(cfg .queue.subscription_only)" = true ]; then
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
+fi
 LOG="$OUT/_queue/$(date +%Y%m%d%H%M%S)"; mkdir -p "$LOG"
 echo "log: $LOG"
 say()  { echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG/summary.log"; }
+p="$(cd "$ROOT" && claude -p "reply with OK" --output-format stream-json --verbose 2>/dev/null || true)"
+# A shell opened before a plugin update still finds the old script, while new sessions load the new skills. Mixed versions
+# misread each other, so let the queue of the version the sessions load take over.
+installed="$(jq -r 'select(.subtype == "init") | .plugins[]? | select(.name == "sdd-impl") | .path' <<<"$p" 2>/dev/null | head -1 || true)"
+if [ -z "${SDD_IMPL_PLUGIN_DIR:-}${SDD_IMPL_HANDED_OVER:-}" ] && [ -x "$installed/bin/sdd-impl-queue" ] && [ "$(cd "$installed" && pwd -P)" != "$(cd "$PLUGIN_ROOT" && pwd -P)" ]; then
+  say "this is the queue of ${PLUGIN_VERSION:-an unknown version}, but sessions here load $installed: running that version's queue, which has its own log folder"
+  SDD_IMPL_HANDED_OVER=1 exec "$installed/bin/sdd-impl-queue" "$@"
+fi
+p="$(jq -r 'select(.type == "result") | if .is_error then .result else "ok" end' <<<"$p" 2>/dev/null | tail -1 || true)"
+[ "$p" = ok ] || { echo "claude -p is not usable: ${p:-no answer} (log in with claude /login, or wait for the usage limit)" >&2; exit 1; }
 # Sessions append problems that did not stop them with sdd-impl-report; the queue only counts them.
 export SDD_IMPL_REPORTS="$LOG/reports.tsv"
 say_reports() { if [ -s "$SDD_IMPL_REPORTS" ]; then say "reports: $(grep -c '' "$SDD_IMPL_REPORTS") ($SDD_IMPL_REPORTS)"; else say "reports: 0"; fi; }
@@ -93,30 +113,36 @@ finish() {
   say_reports; say "log: $LOG"; exit 3
 }
 
-# Subscription-only runs: -p uses an API key when one is in the environment, so clear them first.
-if [ "$(cfg .queue.subscription_only)" = true ]; then
-  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
-fi
 # No auto memory unless queue.auto_memory=true: stale MEMORY.md status lines can contradict gh and the plan's slice table.
 [ "$(cfg .queue.auto_memory)" = true ] || export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
 # Messages from https://code.claude.com/docs/en/errors: session, weekly, per-model, and spend limits, shared budgets, credits.
 LIMIT_RE="hit your .{0,40}(limit|budget)|(usage|spend) limit reached|Claude usage limit|credit balance is too low"
 
 CLAUDE=(claude -p --permission-mode "$PERM" --append-system-prompt "$(cat "$RULES")")
-[ -n "${SDD_IMPL_PLUGIN_DIR:-}" ] && CLAUDE+=(--plugin-dir "$SDD_IMPL_PLUGIN_DIR")
+[ -z "${SDD_IMPL_PLUGIN_DIR:-}" ] || CLAUDE+=(--plugin-dir "$PLUGIN_ROOT")
 [ -n "$MODEL" ] && CLAUDE+=(--model "$MODEL")
 [ -n "$EFFORT" ] && CLAUDE+=(--effort "$EFFORT")
 [ -n "$BUDGET" ] && CLAUDE+=(--max-budget-usd "$BUDGET")
 # Blocked tools. --disallowedTools takes several values, so run() puts --output-format right after them to end the list.
 # Wakeups and monitors keep a -p session alive after its work is done, so they are blocked too.
-DENY_COMMON=("Bash(gh pr merge *)" "Bash(git push --force *)" "Bash(git push -f *)"
-  "Bash(git -C * push --force *)" "Bash(git -C * push --force)" "Bash(git -C * push -f *)"
-  "ScheduleWakeup" "CronCreate" "Monitor")
+DENY_COMMON=("Bash(gh pr merge *)" "ScheduleWakeup" "CronCreate" "Monitor")
 DEFAULT_BRANCH="$(cfg .project.default_branch)"; DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
-# A rule matches the text before its first * as written, so each form of the command needs its own rule. Skills push with -u.
-for g in "git push" "git -C * push"; do for u in "" " -u" " --set-upstream"; do
-  DENY_COMMON+=("Bash($g$u origin $DEFAULT_BRANCH*)" "Bash($g$u origin HEAD:$DEFAULT_BRANCH*)")
-done; done
+# A rule matches the text around its * as written, so each way to write a push needs its own rule: with or without "-C <dir>", options
+# before or after origin, and the target as "main", "HEAD:main", "feat:main" or a second refspec. "-*" stands for any options.
+# Rules start at "push -" or "push origin" because a bare "git -C * push *" would also catch commit messages with the word push.
+for g in "git push" "git -C * push"; do
+  # Forced pushes. What stays allowed is validate's "push --force-with-lease=<branch>:<sha> origin <branch>".
+  for u in "--force" "-f" "-uf" "-fu" "--force-with-lease"; do
+    DENY_COMMON+=("Bash($g $u)" "Bash($g $u *)" "Bash($g -* $u)" "Bash($g -* $u *)" "Bash($g origin $u)" "Bash($g origin $u *)" "Bash($g origin * $u)" "Bash($g origin * $u *)")
+  done
+  DENY_COMMON+=("Bash($g origin *--force-with-lease=*)")
+  for u in "$g origin" "$g -* origin"; do
+    DENY_COMMON+=("Bash($u +*)" "Bash($u * +*)")
+    for p in "$DEFAULT_BRANCH" "refs/heads/$DEFAULT_BRANCH"; do
+      DENY_COMMON+=("Bash($u $p)" "Bash($u $p *)" "Bash($u * $p)" "Bash($u * $p *)" "Bash($u *:$p)" "Bash($u *:$p *)")
+    done
+  done
+done
 # The implementation session never opens issues/PRs and never stages everything.
 DENY_IMPL=("${DENY_COMMON[@]}" "Bash(gh issue create *)" "Bash(gh pr create *)" "Bash(git -C * add -A*)" "Bash(git -C * add .)")
 
@@ -154,12 +180,13 @@ stopped() {
     [ -z "$g" ] || end_group "$g" || true
     git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || true
     say "stopped by a signal during task-$n; its local check was ended (log $LOG)"
-  elif [ -n "$g" ] && end_group "$g"; then say "stopped by a signal during task-$n; its session was ended (log $LOG)"
+  # The metrics line first: say fails when the terminal is gone.
+  elif [ -n "$g" ] && end_group "$g"; then killed_metric "$KIND" "$T0" signal; say "stopped by a signal during task-$n; its session was ended (log $LOG)"
   else say "stopped by a signal during task-$n, but its session may still be running: check for claude -p${g:+, process group $g} (log $LOG)"; fi
   exit 143
 }
 # session <log> <impl|validate> <prompt>  -> r = the result line from run().
-session() { guard run "$@"; }
+session() { KIND="$2"; T0="$(date +%s)"; guard run "$@"; }
 # guard <function> <args>  -> r = what it printed.
 # bash holds a trap back until a foreground command ends, so the function goes to the background and this waits for it:
 # stopping the queue then stops the session at once. Otherwise it would go on and could still push or open a PR.
@@ -193,8 +220,7 @@ run() {
   else
     cat "$log.json" "$log.err" >"$log"
     # A killed session leaves no result to read numbers from, but the runs that hit the cap are the ones that show if it is too low.
-    [ "$capped" = 0 ] || [ -z "$METRICS" ] || { mkdir -p "$(dirname "$METRICS")"; printf 'kind=session\tat=%s\ttask=%s\tcall=%s\tstage=%s\twall_s=%s\tsubtype=wall_cap\tplugin=%s\teffort=%s\n' \
-      "$(date +%Y-%m-%dT%H:%M)" "${n:-}" "${i:-}" "$kind" "$(( $(date +%s) - t0 ))" "${PLUGIN_VERSION:-unknown}" "${EFFORT:-default}" >>"$METRICS" || true; }
+    [ "$capped" = 0 ] || killed_metric "$kind" "$t0" wall_cap
   fi
   rm -f "$log.err"
   if [ "$capped" = 1 ]; then echo "AUTO_RESULT: stop reason=wall clock cap ${WALL_CAP}s"; return; fi
@@ -216,6 +242,12 @@ run() {
   fi
   [ -z "$last" ] || sed 's/[`* ]*$//' <<<"$last"   # the rules show the line in backticks; a copied one must not break the match
 }
+# killed_metric <impl|validate> <start epoch> <why>: the line of a session that was ended before it could report its numbers
+killed_metric() {
+  [ -n "$METRICS" ] || return 0
+  mkdir -p "$(dirname "$METRICS")" && printf 'kind=session\tat=%s\ttask=%s\tcall=%s\tstage=%s\twall_s=%s\tsubtype=%s\tplugin=%s\teffort=%s\n' \
+    "$(date +%Y-%m-%dT%H:%M)" "${n:-}" "${i:-}" "$1" "$(( $(date +%s) - $2 ))" "$3" "${PLUGIN_VERSION:-unknown}" "${EFFORT:-default}" >>"$METRICS" || true
+}
 # One tab-separated line per session: tokens (sum over models, subagents included), turns, wall time.
 session_metric() {
   [ -n "$METRICS" ] || return 0
@@ -229,9 +261,10 @@ limit_stop() { stop "$1" "usage limit reached. Run again from this task once the
 
 SENSITIVE_WHY="PR changes a sensitive path"
 pr_state() { gh pr view "$pr" -R "$REPO_SLUG" --json state -q .state 2>/dev/null || echo UNKNOWN; }
-# First changed path (stdin) inside .github/ or a sensitive_areas entry. Entries are globs matched on whole path parts at any depth.
-sensitive_path() {
-  local f p
+# Changed paths (stdin) inside .github/ or a sensitive_areas entry; 1 if none. Entries are globs matched on whole path parts at any
+# depth. All of them, because a person decides on the merge from this list.
+sensitive_paths() {
+  local f p found=1
   while IFS= read -r f; do
     while IFS= read -r p; do
       p="${p#./}"; p="${p#/}"; p="${p%/}"; [ -n "$p" ] || continue
@@ -239,11 +272,12 @@ sensitive_path() {
       while [[ "$p" == '**/'* ]]; do p="${p#'**/'}"; done
       while [[ "$p" == *'/**/'* ]]; do p="${p%%'/**/'*}*/${p#*'/**/'}"; done
       # shellcheck disable=SC2053  # p is a glob on purpose
-      [[ "/$f/" == */$p/* ]] && { echo "$f"; return 0; }
+      [[ "/$f/" == */$p/* ]] && { echo "$f"; found=0; break; }
     done <<<".github"$'\n'"$SENSITIVE"
   done
-  return 1
+  return "$found"
 }
+one_line() { awk 'NR <= 10 { s = s (NR > 1 ? ", " : "") $0 } END { print s (NR > 10 ? " and " NR - 10 " more" : "") }'; }
 # never_started <job id> <head>: 0 if GitHub never ran that job for a billing reason. The message alone is not proof, since a
 # job that ran can print any annotation; one that never started also has no steps. Any other answer counts as a real failure.
 never_started() {
@@ -300,25 +334,35 @@ in_local_check() {
   return 1
 }
 # local_check <head>: run queue.local_check on that commit in a worktree of its own, so neither the main checkout nor the
-# slice's worktree can change the result
+# slice's worktree can change the result. The default branch is merged in first, as CI does for a PR: two changes can each pass
+# alone and break together.
 local_check() {
-  local r="" log="$LOG/$n-$i-local-check.log" t0; t0="$(date +%s)"
+  local r="" log="$LOG/$n-$i-local-check.log" with="" t0; t0="$(date +%s)"
   CHECK_WT="$WT_DIR/local-check-${1:0:12}"
   git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || true   # left by a queue that was killed
   if ! { git -C "$ROOT" fetch -q origin "$1" && git -C "$ROOT" fetch -q origin "$DEFAULT_BRANCH" && git -C "$ROOT" worktree add -q --detach "$CHECK_WT" "$1"; } >"$log" 2>&1; then
     CHECK_WT=""; why="local check could not check out ${1:0:7} (log $log)"; return 1
   fi
-  say "task-$n PR #$pr has no CI result; running queue.local_check on ${1:0:7}"
+  if ! git -C "$CHECK_WT" merge-base --is-ancestor "origin/$DEFAULT_BRANCH" HEAD; then
+    with=" merged with origin/$DEFAULT_BRANCH"
+    git -C "$CHECK_WT" -c user.name=sdd-impl-queue -c user.email=sdd-impl-queue@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+      merge -q --no-edit "origin/$DEFAULT_BRANCH" >>"$log" 2>&1 || {
+        git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || true; CHECK_WT=""
+        why="${1:0:7} does not merge cleanly into origin/$DEFAULT_BRANCH (log $log)"; return 1; }
+  fi
+  say "task-$n PR #$pr has no CI result; running queue.local_check on ${1:0:7}$with"
   guard check_run "$CHECK_WT" "$log" "${WALL_CAP:-7200}"
   git -C "$ROOT" worktree remove --force "$CHECK_WT" 2>/dev/null || say "task-$n could not remove $CHECK_WT"
   CHECK_WT=""
   [ "$r" = passed ] || { why="local check ${r:-ended without a result} (log $log)"; return 1; }
-  say "task-$n local check passed on ${1:0:7} in $(( $(date +%s) - t0 )) s"
+  say "task-$n local check passed on ${1:0:7}$with in $(( $(date +%s) - t0 )) s"
 }
 # auto: wait for checks, then merge only if the required checks are SUCCESS on the same head, pinned with --match-head-commit.
 # $checked is the commit validate reported; empty only when a person named the PR with SDD_IMPL_RESUME_PR and no commit.
 auto_merge() {
   local head bad hit
+  # Left to a person by an earlier stop, and merged since: only the steps after a merge are missing.
+  [ "$(pr_state)" != MERGED ] || { say "task-$n PR #$pr was already merged"; merged_by=manual; return 0; }
   head="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefOid -q .headRefOid 2>/dev/null)" || { why="cannot read PR #$pr head"; return 1; }
   [ -z "$checked" ] || [ "$checked" = "$head" ] || { RESUME=""; why="PR #$pr head ${head:0:7} is not the commit validate checked (${checked:0:7}); auto merge refused"; return 1; }
   # A PR can edit a workflow that reports a check with a required name, or another path the config calls sensitive. A person merges those.
@@ -328,8 +372,8 @@ auto_merge() {
   files="$(gh api --paginate "repos/$REPO_SLUG/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null)" || { why="cannot read PR #$pr file list"; return 1; }
   listed="$(gh api --paginate "repos/$REPO_SLUG/pulls/$pr/files" --jq '.[].filename' 2>/dev/null | grep -c .)" || listed=0
   [ -n "$count" ] && [ "$count" -gt 0 ] && [ "$listed" = "$count" ] || { why="PR #$pr file list incomplete ($listed of ${count:-?}); auto merge refused"; return 1; }
-  if hit="$(sensitive_path <<<"$files")"; then
-    RESUME=""; why="$SENSITIVE_WHY, $hit (auto merge refused; merge it yourself, then run this task again)"; return 1
+  if hit="$(sensitive_paths <<<"$files")"; then
+    why="$SENSITIVE_WHY: $(one_line <<<"$hit") (auto merge refused; review and merge it yourself, then use the resume command)"; return 1
   fi
   # Tie the file list to the pinned commit: if the head moved while it was read, the list may describe another commit.
   # After this, the check verdict re-reads the head and the merge is pinned with --match-head-commit.
@@ -344,7 +388,7 @@ auto_merge() {
   bad="$(checks_verdict "$head")"
   if [ "$bad" = local ]; then
     if hit="$(in_local_check <<<"$files")"; then
-      RESUME=""; why="$SENSITIVE_WHY, $hit is part of queue.local_check (auto merge refused; merge it yourself, then run this task again)"; return 1
+      why="$SENSITIVE_WHY: $hit is part of queue.local_check (auto merge refused; review and merge it yourself, then use the resume command)"; return 1
     fi
     local_check "$head" || return 1
     # That took a while: a check may have reported or the head may have moved since.
@@ -392,10 +436,26 @@ cleanup_merged() {
   git -C "$ROOT" worktree prune 2>/dev/null || true
   [ ${#cleaned[@]} -eq 0 ] || say "task-$n cleaned up $branch: $(IFS=,; echo "${cleaned[*]}" | sed 's/,/, /g')"
 }
+# The PR draft of the current run. Its file name is the slice's name; validate adds "-" to the folder name when it submits.
+run_draft() { local d; for d in "$rundir" "$rundir-"; do ls "$d"/prs/*-pr.md 2>/dev/null | head -1 | grep . && return 0; done; return 1; }
+# head of the current run's branch, or none
+run_head() { local b; b="$(sed -n 's/^branch: *//p' "$(run_draft)" 2>/dev/null | head -1 | tr -d '[:space:]')"; git -C "$ROOT" rev-parse -q --verify "refs/heads/$b" 2>/dev/null || echo none; }
+# Each INVALID verdict, one line: slice, run, commit, report, evidence. A slice can come back in a later queue (a resume, or a fix by
+# a person), and that queue's validate needs the evidence as much as one in this queue does. A merge adds a line without evidence.
+INVALIDS="$OUT/_queue/invalid.tsv"
+note_invalid() {   # <report> <evidence>
+  local d; d="$(run_draft)" || return 0
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(basename "$d" -pr.md)" "$(basename "${rundir%-}")" "$(run_head)" "$1" "${2//$'\t'/ }" >>"$INVALIDS" || true
+}
+last_invalid() {   # sets lrun, lsha, llog, lev from this slice's newest line; lev is empty if there is none
+  local d l=""; lrun=""; lsha=""; llog=""; lev=""
+  d="$(run_draft)" && [ -f "$INVALIDS" ] || return 0
+  l="$(awk -F'\t' -v k="$(basename "$d" -pr.md)" '$1 == k {l = $5 == "" ? "" : $0} END {print l}' "$INVALIDS")"
+  [ -z "$l" ] || IFS=$'\t' read -r _ lrun lsha llog lev <<<"$l"
+}
 pr_is_ours() {
-  local d draft expected info
-  for d in "$rundir" "$rundir-"; do [ -d "$d/prs" ] && draft="$(ls "$d"/prs/*-pr.md 2>/dev/null | head -1)" && [ -n "$draft" ] && break; done
-  [ -n "${draft:-}" ] || { why="no PR draft in run folder $rundir"; return 1; }
+  local draft expected info
+  draft="$(run_draft)" || { why="no PR draft in run folder $rundir"; return 1; }
   expected="$(sed -n 's/^branch: *//p' "$draft" | head -1 | tr -d '[:space:]')"
   [ -n "$expected" ] || { why="PR draft has no branch line: $draft"; return 1; }
   info="$(gh pr view "$pr" -R "$REPO_SLUG" --json headRefName,baseRefName,author,state -q '"\(.headRefName) \(.baseRefName) \(.author.login) \(.state)"' 2>/dev/null)" || { why="cannot read PR #$pr"; return 1; }
@@ -416,11 +476,9 @@ manual_wait() {
 }
 argval() { tr ' ' '\n' <<<"$1" | sed -n "s/^$2=//p" | head -1; }
 
-p="$(cd "$ROOT" && claude -p "reply with OK" --output-format json 2>/dev/null | jq -r 'if .is_error then .result else "ok" end' 2>/dev/null || true)"
-[ "$p" = ok ] || { echo "claude -p is not usable: ${p:-no answer} (log in with claude /login, or wait for the usage limit)" >&2; exit 1; }
 ME="$(gh api user -q .login 2>/dev/null)" || { echo "gh is not logged in (gh auth login)" >&2; exit 1; }
 if [ "$(cfg .queue.require_docker)" = true ]; then docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }; fi
-say "start: $* (repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
+say "start: $* (plugin ${PLUGIN_VERSION:-unknown}, repo $REPO_SLUG, merge=$MERGE_MODE, model=${MODEL:-default}, effort=${EFFORT:-default})"
 
 # resolve <task arg>: "10+11" -> n=10-11, args="task=10+11 modules=<union of each prompt's> type=<first prompt's>"; 1 with $why if a prompt is missing
 resolve() {
@@ -441,7 +499,6 @@ resolve() {
 # Check every prompt before the first session: a missing one should show now, not hours into the queue.
 bad=0
 for t in "$@"; do
-  [[ "$t" =~ ^[0-9]+(\+[0-9]+)*$ ]] || { echo "task numbers look like 01 or 10+11 (got: $t)" >&2; exit 1; }
   resolve "$t" || { say "STOP task-$n: $why"; bad=1; }
 done
 [ "$bad" = 0 ] || { say "not run: $*"; say "log: $LOG"; exit 3; }
@@ -460,8 +517,9 @@ for t in "$@"; do
   i=0; slices=0; inv=""; unote=""; vnote=""   # i numbers the session logs; inv = the INVALID evidence this slice is being fixed for
   while :; do
     RESUME=""; i=$((i+1)); [ -n "$inv" ] || slices=$((slices+1)); [ "$slices" -le "$MAX_SLICES" ] || { stop_task "$n" "more slices than queue.max_slices=$MAX_SLICES"; continue 2; }
+    byrun=0
     if [ -n "${SDD_IMPL_RESUME_RUN:-}" ]; then
-      r="AUTO_RESULT: ok run=$SDD_IMPL_RESUME_RUN"; SDD_IMPL_RESUME_RUN=""; say "task-$n impl skipped (SDD_IMPL_RESUME_RUN)"
+      byrun=1; r="AUTO_RESULT: ok run=$SDD_IMPL_RESUME_RUN"; SDD_IMPL_RESUME_RUN=""; say "task-$n impl skipped (SDD_IMPL_RESUME_RUN)"
     else
       note=""; [ -z "${SDD_IMPL_IMPL_NOTE:-}" ] || { unote="$SDD_IMPL_IMPL_NOTE"; SDD_IMPL_IMPL_NOTE=""; }
       [ -z "$unote" ] || note=$'\n\n'"Evidence from the user to fix on this slice: $unote"
@@ -479,6 +537,12 @@ for t in "$@"; do
     left="${left:-unknown}"
     # A fix always leaves a new run folder. The same one means nothing was fixed, and a second look could let the defect through.
     [ -z "$inv" ] || [ "$(basename "${rundir%-}")" != "$prev" ] || { stop_task "$n" "impl did not fix the INVALID evidence: it returned the same run, $prev (log $LOG/$n-$i-impl.log)"; continue 2; }
+    # Nor may a known INVALID be looked at again because the task was simply started again: impl returns a finished slice as it is.
+    last_invalid
+    if [ "$byrun" = 0 ] && [ -z "$inv" ] && [ -n "$lev" ] && [ "$(basename "${rundir%-}")" = "$lrun" ] && [ "$(run_head)" = "$lsha" ]; then
+      RESUME="SDD_IMPL_IMPL_NOTE=$(quote "$lev")"
+      stop_task "$n" "this slice was INVALID and has not changed since (${lsha:0:7}, report $llog)"; continue 2
+    fi
     RESUME="SDD_IMPL_RESUME_RUN=$(quote "$rundir")"
 
     byhand=0
@@ -486,7 +550,8 @@ for t in "$@"; do
       r="AUTO_RESULT: ok pr=${SDD_IMPL_RESUME_PR/@/ head=}"; byhand=1; SDD_IMPL_RESUME_PR=""; say "task-$n validate skipped (SDD_IMPL_RESUME_PR)"
     else
       [ -n "${SDD_IMPL_VALIDATE_NOTE:-}" ] && { vnote=$'\n\n'"User's call for this run: $SDD_IMPL_VALIDATE_NOTE"; SDD_IMPL_VALIDATE_NOTE=""; }
-      note=""; [ -z "$inv" ] || note=$'\n\n'"The last validate of this slice (run $prev) was INVALID: $inv"$'\n'"Its full report: $invlog"$'\n'"This is a repeat validation: check that this is fixed, then run every gate."
+      note=""; [ -z "$inv" ] || { lrun="$prev"; llog="$invlog"; lev="$inv"; }   # else what last_invalid found
+      [ -z "$lev" ] || note=$'\n\n'"The last INVALID of this slice (run $lrun): $lev"$'\n'"Its full report: $llog"$'\n'"This is a repeat validation: check that this is fixed, then run every gate."
       say "task-$n validate: $rundir"
       session "$LOG/$n-$i-validate.log" validate "/sdd-impl:validate $rundir$vnote$note"
     fi
@@ -495,23 +560,32 @@ for t in "$@"; do
     # automatically; a stop that mentions INVALID may be anything, so a person decides.
     case "$r" in
       "AUTO_RESULT: invalid reason="*)
-        if [ -z "$inv" ]; then
+        # Empty would read as "not being fixed" below, and the slice would go round until max_slices.
+        [[ "${r#AUTO_RESULT: invalid reason=}" == *[![:space:]]* ]] || r="AUTO_RESULT: invalid reason=no evidence given on the result line; read the report"
+        note_invalid "$LOG/$n-$i-validate.log" "$inv${inv:+ | }${r#AUTO_RESULT: invalid reason=}"
+        if [ -z "$inv" ] && [ "$FIX_INVALID" = true ]; then
           inv="${r#AUTO_RESULT: invalid reason=}"; prev="$(basename "${rundir%-}")"; invlog="$LOG/$n-$i-validate.log"
           say "task-$n INVALID, fixing it once: $inv"; continue
         fi
-        RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: invalid reason=}")"; r="$r (second INVALID on this slice)" ;;
+        # Everything this slice was asked to fix: the second defect often has the cause of the first.
+        note="$unote${unote:+ | }$inv${inv:+ | }${r#AUTO_RESULT: invalid reason=}"
+        RESUME="SDD_IMPL_IMPL_NOTE=$(quote "$note")"; [ -z "$inv" ] || r="$r (second INVALID on this slice)" ;;
       "AUTO_RESULT: stop reason=env:"*) ;;
-      "AUTO_RESULT: stop reason="*INVALID*) RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: stop reason=}")" ;;
+      "AUTO_RESULT: stop reason="*INVALID*)
+        note_invalid "$LOG/$n-$i-validate.log" "${r#AUTO_RESULT: stop reason=}"
+        RESUME="SDD_IMPL_IMPL_NOTE=$(quote "${r#AUTO_RESULT: stop reason=}")" ;;
     esac
     [[ "$r" =~ ^AUTO_RESULT:\ ok\ pr=#?([0-9]+)(\ head=([0-9a-f]{40}))? ]] && { pr="${BASH_REMATCH[1]}"; checked="${BASH_REMATCH[3]:-}"; } || { stop_task "$n" "validate ${r:-ended without AUTO_RESULT} (log $LOG/$n-$i-validate.log)"; continue 2; }
     why=""
     pr_is_ours || { RESUME=""; stop_task "$n" "$why"; continue 2; }
     [ "$MERGE_MODE" = manual ] || [ "$byhand" = 1 ] || [ -n "$checked" ] || { RESUME=""; stop_task "$n" "PR #$pr not merged: validate did not report the commit it checked"; continue 2; }
     RESUME="$RESUME SDD_IMPL_RESUME_PR=$pr${checked:+@$checked}"
+    merged_by="$MERGE_MODE"
     if [ "$MERGE_MODE" = auto ]; then auto_merge || { stop_task "$n" "PR #$pr not merged: $why"; continue 2; }
     else manual_wait || { stop_task "$n" "PR #$pr: $why"; continue 2; }; fi
-    [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$MERGE_MODE" >>"$METRICS" || true
+    [ -z "$METRICS" ] || printf 'kind=merge\tat=%s\ttask=%s\tpr=%s\trun=%s\tmode=%s\n' "$(date +%Y-%m-%dT%H:%M)" "$t" "$pr" "$(basename "$rundir")" "$merged_by" >>"$METRICS" || true
     say "task-$n merged (PR #$pr), slices left $left"; IN_A_ROW=0; inv=""; unote=""; vnote=""
+    if [ -n "$lev" ]; then note_invalid none ""; fi
     cleanup_merged
     # The next impl run refreshes the slice table with gh, but after the last slice there is no next run: mark it here.
     for pf in "$OUT"/*/plan.md; do

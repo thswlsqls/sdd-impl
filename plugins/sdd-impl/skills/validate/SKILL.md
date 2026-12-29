@@ -28,12 +28,13 @@ Arguments: $ARGUMENTS
    Remote not an ancestor of HEAD → uncertain (the tested code and the PR code would differ).
 
 3. Find `LAST`, the commit of this slice's last INVALID whose code review ran. Look at the newest `kind=validate` line with this slice and `verdict=INVALID` in `metrics_file`, or without `metrics_file` the report named in the queue's note, and take the commit it gives (`commit=`). Don't take it from the draft: a fix may have updated that.
-   No such run, no commit, its `review_findings` is `none`, or `git -C <wt> cat-file -e <LAST>^{commit}` fails → `LAST` is `none`: this is the slice's first review. B-5 uses it to tell old bugs from ones the fix brought in.
+   No such run, no commit, its `review_findings` is `none`, `git -C <wt> cat-file -e <LAST>^{commit}` fails, or it is the commit you are validating (nothing was fixed since) → `LAST` is `none`: judge like a first review. B-5 uses it to tell old bugs from ones the fix brought in.
 
 ## B. Gates (fail only on evidence from code or build)
 1. **Drafts ↔ plan ↔ diff**: changed files = `git -C <wt> diff --name-only origin/<default_branch>...HEAD`.
    Every criterion of this slice has an implementation in the diff and a covering test in the commits ("(checked by diff)" criteria by diff lines; criteria that state input → output still need a test).
    Issue "Done when" not matching the criteria, or a PR that names a test that doesn't exist (its "Deleted tests" line aside) → INVALID (false report).
+   An entry of `sensitive_areas` is a glob that matches whole path parts at any depth: `README.md` also covers `docs/README.md`. Any hit → name the files in the PR body, since a person has to merge it.
    Touching `sensitive_areas` without a plan decision, deleting tests, or adding skip/disable markers → INVALID (out of scope).
    Deleted tests are fine only when the plan's `Input` asks to remove the behavior and each deleted test checked nothing else. Open the file or issue itself (can't → uncertain): the plan is the implementer's own reading of it.
    If the draft doesn't list them, add a "Deleted tests" line to the PR body's "Tests".
