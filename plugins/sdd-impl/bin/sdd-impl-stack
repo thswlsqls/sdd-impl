@@ -10,10 +10,15 @@
 # "owner" in it says whose it is. When that session died, the next one takes its stack down and goes on. A lock without "owner"
 # (an older version) is never touched.
 set -euo pipefail
-export LC_ALL=C
+export LC_ALL=C; umask 077
 LOCK="${SDD_IMPL_VERIFY_LOCK:-/tmp/sdd-impl-verify.lock}"; CALL_MAX=420
 die() { echo "$1" >&2; exit 2; }
 command -v jq >/dev/null || die "jq is required"
+# Only the lock has to be in /tmp, where any user can put a file or a link. The rest goes where only this user can write.
+OWN="${XDG_CACHE_HOME:-$HOME/.cache}/sdd-impl"; mkdir -p "$OWN" && chmod 700 "$OWN" || die "cannot write to $OWN"
+# ours: the lock is a real folder of this user that nobody else can write to. Only then is what it says believed: verify.down is
+# read from the config it names. -O alone follows links. Once this holds, the sticky bit of /tmp keeps others from swapping it.
+ours() { [ ! -L "$LOCK" ] && [ -d "$LOCK" ] && [ -O "$LOCK" ] && [ -z "$(find "$LOCK" -maxdepth 0 \( -perm -020 -o -perm -002 \) 2>/dev/null || echo x)" ]; }
 
 # started <pid>: when it started, empty if it is gone. A pid alone can be reused. The same process must always give the same text, or a
 # running stack would be taken down: so the raw value on Linux, where ps can be a second off, and one time zone elsewhere.
@@ -30,11 +35,11 @@ owner_pid() {
   done
   echo "$p"
 }
-val() { sed -n "s/^$1=//p" "$LOCK/owner" 2>/dev/null | head -1 || true; }   # read, never sourced: anyone can write to /tmp
-mine() { [ -O "$LOCK" ] && [ "$(val pid)" = "$ME" ] && [ "$(val start)" = "$(started "$ME")" ]; }
+val() { sed -n "s/^$1=//p" "$LOCK/owner" 2>/dev/null | head -1 || true; }   # read, never sourced
+mine() { ours && [ "$(val pid)" = "$ME" ] && [ "$(val start)" = "$(started "$ME")" ]; }
 owner_dead() {   # only if this process itself can be seen: a failing ps must not look like a dead owner
-  local p s; p="$(val pid)"; s="$(val start)"
-  [ -O "$LOCK" ] && [ -n "$p" ] && [ -n "$s" ] && [ "$(started "$p")" != "$s" ] && [ -n "$(started "$$")" ]
+  local p s; ours || return 1; p="$(val pid)"; s="$(val start)"
+  [ -n "$p" ] && [ -n "$s" ] && [ "$(started "$p")" != "$s" ] && [ -n "$(started "$$")" ]
 }
 busy_port() {   # the first port that something listens on; 1 if all are free
   local p who
@@ -67,7 +72,7 @@ run_down() {
 # clean_dead: run_down for a session that is gone. Two others may see that at once. Only one at a time gets to look again and
 # clean up, or the second would remove the lock the first just took.
 clean_dead() {
-  local g="$LOCK.cleaning" rc=0
+  local g="$OWN/cleaning" rc=0
   mkdir "$g" 2>/dev/null || { [ -z "$(find "$g" -maxdepth 0 -mmin +5 2>/dev/null)" ] || rmdir "$g" 2>/dev/null || true; return 0; }
   if owner_dead; then echo "session pid $(val pid) is gone and left its stack behind"; run_down || rc=$?; fi
   rmdir "$g" 2>/dev/null || true
@@ -77,6 +82,8 @@ clean_dead() {
 case "${1:-}" in
 wait)
   WT="$(cd "${2:?usage: sdd-impl-stack wait <worktree>}" && pwd)"
+  # The folder name goes into a shell command (verify.down).
+  case "$(basename "$WT")" in *[[:cntrl:][:space:]\"\'\`\$\\\;\&\|\<\>\(\)\*\?\[\]\{\}\!\#\~]*|-*) die "the worktree's folder name has characters a shell would act on: $WT" ;; esac
   ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"; CONFIG="${SDD_IMPL_CONFIG:-$ROOT/.sdd-impl/config.json}"
   # A worktree has no config when .sdd-impl/ is not committed; the main checkout does.
   [ -f "$CONFIG" ] || CONFIG="$(dirname "$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)")/.sdd-impl/config.json"
@@ -90,9 +97,10 @@ wait)
     [ "$(val worktree)" = "$WT" ] || die "this session still holds the lock for $(val worktree): run sdd-impl-stack down first"
     echo "READY $(val stack)"; exit 0
   fi
-  # Calls of one session share one waiting time; its start is kept next to the lock.
-  since="$LOCK.wait-$ME"; if [ ! -O "$since" ] || [ -n "$(find "$since" -mmin +15 2>/dev/null)" ]; then rm -f "$since"; echo "$now" >"$since"; fi
-  give_up=$(( $(cat "$since") + WAIT_MIN * 60 )); said=""
+  # Calls of one session share one waiting time; its start is kept in a file.
+  since="$OWN/wait-$ME"; [ -z "$(find "$since" -mmin +15 2>/dev/null)" ] || rm -f "$since"
+  from="$(cat "$since" 2>/dev/null || true)"; [[ "$from" =~ ^[0-9]{1,12}$ ]] || { from="$now"; echo "$now" >"$since"; }   # $(( )) runs what it is given
+  give_up=$((from + 10#$WAIT_MIN * 60)); said=""
   while :; do
     ! owner_dead || clean_dead || true
     if ! what="$(busy_port)"; then
@@ -120,8 +128,8 @@ down)
   run_down ;;
 clean)
   [[ "${2:-}" =~ ^[0-9]+$ ]] || die "usage: sdd-impl-stack clean <process group>"
-  rm -f "$LOCK.wait-$2"
-  [ "$(val pgid)" = "$2" ] || exit 0
+  rm -f "$OWN/wait-$2"
+  ours && [ "$(val pgid)" = "$2" ] || exit 0
   ! owner_dead || clean_dead ;;
 *) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 2 ;;
 esac
